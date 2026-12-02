@@ -10,7 +10,7 @@ cli:
 plugins:
   sources:
     - id: quality-configs
-      ref: v0.13.0
+      ref: v0.14.1
       uri: https://github.com/AndrewDongminYoo/quality-configs
     - id: trunk
       ref: v1.11.0
@@ -39,7 +39,7 @@ lint:
   enabled:
     - actionlint@1.7.12
     - black@26.10.1
-    - checkov@3.4.11
+    - checkov@3.4.14
     - cspell@10.6.0
     - git-diff-check
     - grype@0.122.1
