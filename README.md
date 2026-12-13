@@ -47,7 +47,8 @@ The command accepts one or more file paths and processes each one, so it works d
 Each path must name a regular file or a symlink to a regular file.
 Other paths, including named pipes and directories, produce a file error with status `2`.
 
-Without `--in-place`, sorted TOML is written to standard output; this mode takes exactly one path so separate documents never get concatenated.
+In the default mode, sorted TOML is written to standard output.
+This mode takes one file path so separate documents never get concatenated.
 
 `--check` writes nothing and exits with status `1` when any file requires sorting.
 
@@ -61,6 +62,17 @@ A file that requires sorting but whose path `patch` would not read back as exact
 If it detects another edit before writing, it reports the affected path on standard error, skips the write, and exits with status `2`.
 
 With multiple paths the worst exit code wins: `2` for any error, else `1` for any `--check` or `--diff` difference, else `0`; an error in one file does not stop the remaining files.
+
+Use `--stdin` to sort one UTF-8 TOML document from standard input.
+
+```bash
+producer | toml-tidy --stdin
+```
+
+Sort and formatting flags and `--config` work with standard input.
+`--stdin` accepts `--check` and `--diff` with the same exit statuses as file input.
+Diff headers use the label `<stdin>`.
+Combining `--stdin` with a file path or `--in-place` is a usage error.
 
 `--scope` limits what gets sorted: `all` (default) sorts everything, `tables` sorts only sibling table declarations, and `keys` sorts only direct key-value entries.
 
@@ -123,6 +135,7 @@ Unknown keys are rejected so configuration typos cannot silently fall back to de
 Discovery follows [Ruff's rules](https://docs.astral.sh/ruff/configuration/#config-file-discovery):
 
 - Each target file uses the closest configuration file found walking up from its directory to the filesystem root.
+  With `--stdin`, discovery starts in the current working directory.
 - In one directory, `.toml-tidy.toml` wins over `toml-tidy.toml`, which wins over `pyproject.toml`.
   A dedicated file applies even when it is empty.
 - A `pyproject.toml` counts only when it contains a `[tool.toml-tidy]` table; one without the table is skipped and the walk continues upward, so a sub-package's `pyproject.toml` does not hide the root configuration.
