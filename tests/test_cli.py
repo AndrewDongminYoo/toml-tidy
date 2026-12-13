@@ -432,6 +432,76 @@ def test_in_place_refuses_a_path_replaced_while_sorting(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.toml"]
 
 
+@pytest.mark.parametrize("hard_link", [False, True], ids=["ordinary", "hard-linked"])
+def test_in_place_refuses_same_file_edited_while_sorting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hard_link: bool
+) -> None:
+    path = tmp_path / "config.toml"
+    _ = path.write_bytes(b"b = 1\na = 2\n")
+    os.utime(path, (1, 1))
+    original_inode = path.stat().st_ino
+    link = tmp_path / "linked.toml"
+    if hard_link:
+        os.link(path, link)
+    newer = b"b = 3\na = 4\n"
+
+    def sort_then_edit(*args: object, **kwargs: object) -> str:
+        result = sort_toml(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+        _ = path.write_bytes(newer)
+        return result
+
+    monkeypatch.setattr(toml_tidy.cli, "sort_toml", sort_then_edit)
+
+    result = CliRunner().invoke(app, [str(path), "--in-place"])
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith(f"{path}: ")
+    assert "changed while it was being sorted" in result.stderr
+    assert path.stat().st_ino == original_inode
+    assert path.read_bytes() == newer
+    if hard_link:
+        assert link.read_bytes() == newer
+
+
+@pytest.mark.skipif(os.name != "posix", reason="replacement requires POSIX")
+@pytest.mark.parametrize("hard_link", [False, True], ids=["replace", "truncate"])
+def test_in_place_refuses_same_file_edited_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hard_link: bool
+) -> None:
+    path = tmp_path / "config.toml"
+    _ = path.write_bytes(b"b = 1\na = 2\n")
+    os.utime(path, (1, 1))
+    newer = b"b = 3\na = 4\n"
+    names = ["config.toml"]
+
+    if hard_link:
+        os.link(path, tmp_path / "linked.toml")
+        names.append("linked.toml")
+
+        def edit_before_truncate(_descriptor: int, _target: Path) -> None:
+            _ = path.write_bytes(newer)
+
+        monkeypatch.setattr(
+            toml_tidy.cli, "_refuse_file_capabilities", edit_before_truncate
+        )
+    else:
+        real_fsync = os.fsync
+
+        def edit_before_sync(descriptor: int) -> None:
+            _ = path.write_bytes(newer)
+            real_fsync(descriptor)
+
+        monkeypatch.setattr(os, "fsync", edit_before_sync)
+
+    result = CliRunner().invoke(app, [str(path), "--in-place"])
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith(f"{path}: ")
+    assert "changed while it was being sorted" in result.stderr
+    assert path.read_bytes() == newer
+    assert sorted(p.name for p in tmp_path.iterdir()) == names
+
+
 @pytest.mark.skipif(os.name != "posix", reason="rename over an open file needs POSIX")
 def test_in_place_refuses_a_path_replaced_before_the_rename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -920,12 +990,17 @@ def test_in_place_on_sorted_mixed_endings_is_noop(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     original = b"a = 2\nb = 1\r\n"
     _ = path.write_bytes(original)
+    os.utime(path, (1, 1))
+    before = path.stat()
     runner = CliRunner()
 
     result = runner.invoke(app, [str(path), "--in-place"])
 
     assert result.exit_code == 0
     assert path.read_bytes() == original
+    after = path.stat()
+    assert after.st_ino == before.st_ino
+    assert after.st_mtime_ns == before.st_mtime_ns
 
 
 def test_in_place_accepts_multiple_paths(tmp_path: Path) -> None:

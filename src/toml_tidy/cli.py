@@ -617,12 +617,12 @@ def _write_existing(path: Path, content: str, target_stat: os.stat_result) -> No
         message = "refusing to rewrite a set-ID file in place"
         raise PermissionError(errno.EPERM, message, str(path))
 
-    # Open without truncating and check the opened file before emptying it,
-    # so the write lands only on the file that was checked.
+    # Open without truncating and recheck the descriptor immediately before
+    # emptying it, after the capability lookup.
     descriptor = os.open(path, os.O_WRONLY)
     try:
-        _require_same_file(os.fstat(descriptor), target_stat, path)
         _refuse_file_capabilities(descriptor, path)
+        _require_unchanged_file(os.fstat(descriptor), target_stat, path)
         os.ftruncate(descriptor, 0)
     except BaseException:
         os.close(descriptor)
@@ -643,11 +643,18 @@ def _refuse_file_capabilities(descriptor: int, path: Path) -> None:
         raise PermissionError(errno.EPERM, message, str(path))
 
 
-def _require_same_file(
+def _require_unchanged_file(
     current: os.stat_result, expected: os.stat_result, path: Path
 ) -> None:
-    """Refuse to write when ``path`` no longer names the file that was read."""
-    if (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino):
+    """Refuse to write after a detectable change to the target."""
+    # POSIX ctime also detects edits whose mtime was restored.
+    if (
+        current.st_dev != expected.st_dev
+        or current.st_ino != expected.st_ino
+        or current.st_size != expected.st_size
+        or current.st_mtime_ns != expected.st_mtime_ns
+        or (not _IS_WINDOWS and current.st_ctime_ns != expected.st_ctime_ns)
+    ):
         message = "changed while it was being sorted; not written"
         raise OSError(errno.ESTALE, message, str(path))
 
@@ -716,14 +723,12 @@ def _may_have_attribute(descriptor: int, name: str) -> bool:
 def _atomic_write(path: Path, content: str, read_stat: os.stat_result) -> None:
     """Replace a file only after its complete replacement is safely written.
 
-    ``read_stat`` is the file that was read and sorted. The name is resolved
-    again here, so a file swapped in under it is refused rather than
-    overwritten; the check repeats just before the rename, which leaves only
-    the gap between that check and the rename itself.
+    ``read_stat`` captures the source before reading. Check the resolved file
+    for replacement or edits, and repeat the check just before writing.
     """
     target = path.resolve(strict=True)
     target_stat = target.stat()
-    _require_same_file(target_stat, read_stat, path)
+    _require_unchanged_file(target_stat, read_stat, path)
     if not target_stat.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
         raise PermissionError(13, "Permission denied", str(path))
 
@@ -771,7 +776,7 @@ def _atomic_write(path: Path, content: str, read_stat: os.stat_result) -> None:
 
         # lstat: the rename overwrites this directory entry itself, so a
         # symlink placed here must not pass by naming the original file.
-        _require_same_file(target.lstat(), target_stat, path)
+        _require_unchanged_file(target.lstat(), read_stat, path)
         _ = temporary_path.replace(target)
         temporary_path = None
     finally:
