@@ -31,6 +31,7 @@ _DIFF_EXCLUSIVE_OPTIONS: Final = "--diff cannot be used with --in-place or --che
 _MULTIPLE_PATHS_NEED_MODE: Final = (
     "multiple paths require --diff, --in-place or --check; stdout output takes one path"
 )
+_STDIN_NAME: Final = "<stdin>"
 _NO_NEWLINE_MARKER: Final = "\\ No newline at end of file\n"
 _AMBIGUOUS_DIFF_PATH: Final = (
     "--diff cannot name this path in a patch header: patch would not read it "
@@ -296,8 +297,8 @@ class _Discovery:
         return self._user_config
 
 
-def _find_config(target: Path, discovery: _Discovery) -> _Found | None:
-    """Locate the configuration file that applies to ``target``.
+def _find_config(target: Path | None, discovery: _Discovery) -> _Found | None:
+    """Locate the configuration for a file or stdin from the current directory.
 
     The closest directory holding a configuration file wins, and within one
     directory the first of :data:`_CONFIG_FILES` that applies; a
@@ -312,9 +313,10 @@ def _find_config(target: Path, discovery: _Discovery) -> _Found | None:
         # is_file() raises OSError for candidates it cannot stat, e.g. a
         # pyproject.toml symlinked into an unsearchable directory. Reading a
         # candidate raises _ConfigError instead, which passes through here.
-        found = discovery.search(target.resolve().parent)
+        directory = Path.cwd() if target is None else target.resolve().parent
+        found = discovery.search(directory)
     except (OSError, RuntimeError) as error:
-        message = f"{target}: {error}"
+        message = f"{target if target is not None else _STDIN_NAME}: {error}"
         raise _ConfigError(message) from None
     if found is not None:
         return found
@@ -550,8 +552,8 @@ def _split_patch_lines(content: str) -> list[str]:
     return lines
 
 
-def _render_diff(path: Path, before: str, after: str) -> bytes:
-    """Render a unified diff that ``patch`` applies to the file at ``path``.
+def _render_diff(path: Path | str, before: str, after: str) -> bytes:
+    """Render a unified diff headed by the file path or stdin label.
 
     Each line keeps its own ending, so a CRLF file's diff carries CRLF
     content lines. ``difflib`` emits a final line that lacks a newline as-is;
@@ -605,7 +607,7 @@ def _report(message: str) -> None:
     typer.echo(escaped, err=True)
 
 
-def _print_diff(path: Path, before: str, after: str) -> int:
+def _print_diff(path: Path | str, before: str, after: str) -> int:
     """Print the diff for ``path`` and return 1, or report it and return 2.
 
     A path that ``patch`` would read back as another name gets no diff.
@@ -805,12 +807,14 @@ def _atomic_write(path: Path, content: str, read_stat: os.stat_result) -> None:
 def sort_file(
     # No exists=True: Click would usage-error on the first missing path before
     # the loop runs, breaking the "one bad file does not stop the rest"
-    # contract. FileNotFoundError/IsADirectoryError are OSErrors, so
-    # _process_file already reports them as "{path}: {message}" with code 2.
-    paths: Annotated[list[Path], typer.Argument()],
+    # contract. _process_input reports such errors for each input.
+    paths: Annotated[list[Path] | None, typer.Argument()] = None,
     in_place: Annotated[bool, typer.Option("--in-place")] = False,
     check: Annotated[bool, typer.Option("--check")] = False,
     diff: Annotated[bool, typer.Option("--diff")] = False,
+    stdin: Annotated[
+        bool, typer.Option("--stdin", help="Read TOML from stdin.")
+    ] = False,
     order: Annotated[OrderMode | None, typer.Option("--order")] = None,
     scope: Annotated[Scope | None, typer.Option("--scope")] = None,
     blank_lines: Annotated[
@@ -822,13 +826,20 @@ def sort_file(
     config: Annotated[Path | None, typer.Option("--config")] = None,
 ) -> None:
     """Sort TOML keys while preserving table hierarchy."""
+    if stdin and (paths or in_place):
+        conflict = "file paths" if paths else "--in-place"
+        message = f"--stdin cannot be combined with {conflict}"
+        raise typer.BadParameter(message)
+    if not stdin and not paths:
+        message = "Missing argument 'paths'. Use --stdin to read from standard input."
+        raise typer.BadParameter(message)
     if in_place and check:
         raise typer.BadParameter(_MUTUALLY_EXCLUSIVE_OPTIONS)
     if diff and (in_place or check):
         raise typer.BadParameter(_DIFF_EXCLUSIVE_OPTIONS)
     # Concatenated documents on stdout have no boundaries, so a redirect
     # would silently merge them into one invalid TOML file.
-    if len(paths) > 1 and not (in_place or check or diff):
+    if paths and len(paths) > 1 and not (in_place or check or diff):
         raise typer.BadParameter(_MULTIPLE_PATHS_NEED_MODE)
 
     # --config skips discovery, so its settings are resolved and validated
@@ -846,10 +857,10 @@ def sort_file(
 
     discovery = _Discovery()
     exit_code = 0
-    for path in paths:
+    for path in paths or [None]:
         exit_code = max(
             exit_code,
-            _process_file(
+            _process_input(
                 path,
                 in_place=in_place,
                 check=check,
@@ -887,8 +898,8 @@ def _write_in_place(
     return 0
 
 
-def _process_file(
-    path: Path,
+def _process_input(
+    path: Path | None,
     *,
     in_place: bool,
     check: bool,
@@ -900,7 +911,7 @@ def _process_file(
     fixed_settings: _Settings | None,
     discovery: _Discovery,
 ) -> int:
-    """Sort one file and return its exit code (0 ok, 1 would change, 2 error)."""
+    """Sort one document and return 0 for success, 1 for changes, or 2 on error."""
     settings = fixed_settings
     if settings is None:
         try:
@@ -913,19 +924,24 @@ def _process_file(
             _report(str(error))
             return 2
 
+    input_name = path if path is not None else _STDIN_NAME
     held: int | None = None
+    read_stat: os.stat_result | None = None
     try:
-        _require_regular_file(path.stat())
-        with open(
-            path, encoding="utf-8", newline="", opener=_open_without_waiting
-        ) as handle:
-            read_stat = os.fstat(handle.fileno())
-            _require_regular_file(read_stat)
-            raw_source = handle.read()
-            if in_place:
-                # Kept open until the write ends, so the file's inode number
-                # cannot be reused by another file in the meantime.
-                held = os.dup(handle.fileno())
+        if path is None:
+            raw_source = typer.get_binary_stream("stdin").read().decode("utf-8")
+        else:
+            _require_regular_file(path.stat())
+            with open(
+                path, encoding="utf-8", newline="", opener=_open_without_waiting
+            ) as handle:
+                read_stat = os.fstat(handle.fileno())
+                _require_regular_file(read_stat)
+                raw_source = handle.read()
+                if in_place:
+                    # Kept open until the write ends, so the file's inode number
+                    # cannot be reused by another file in the meantime.
+                    held = os.dup(handle.fileno())
         linesep = _detect_linesep(raw_source)
         # Mixed endings: parse the raw source unchanged so tomlkit's per-line
         # trivia keeps each line's original ending, mirroring TOMLFile's
@@ -943,7 +959,7 @@ def _process_file(
     except (TOMLKitError, UnicodeDecodeError, OSError, RecursionError) as error:
         if held is not None:
             os.close(held)
-        _report(f"{path}: {error}")
+        _report(f"{input_name}: {error}")
         return 2
 
     output = _apply_linesep(sorted_source, linesep)
@@ -953,10 +969,12 @@ def _process_file(
         # Against the raw bytes and the restored output, never the
         # LF-normalized forms, so a CRLF file's diff applies to that file.
         return (
-            _print_diff(path, raw_source, output) if diff and changed else int(changed)
+            _print_diff(input_name, raw_source, output)
+            if diff and changed
+            else int(changed)
         )
 
-    if in_place:
+    if in_place and path is not None and read_stat is not None:
         return _write_in_place(
             path, output, read_stat, held, changed=source != sorted_source
         )

@@ -161,6 +161,104 @@ def test_help_when_called_without_arguments() -> None:
     assert "Sort TOML keys while preserving table hierarchy." in result.output
 
 
+def test_stdin_sorts_utf8_and_preserves_crlf() -> None:
+    result = CliRunner().invoke(app, ["--stdin"], input='z = "é"\r\na = 2\r\n'.encode())
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout_bytes == 'a = 2\r\nz = "é"\r\n'.encode()
+    assert result.stderr == ""
+
+
+def test_stdin_discovers_configuration_from_current_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = _write(tmp_path / "toml-tidy.toml", _ALPHA_CONFIG)
+    work = tmp_path / "nested"
+    work.mkdir()
+    monkeypatch.chdir(work)
+
+    result = CliRunner().invoke(app, ["--stdin"], input=_NATURAL)
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout == _ALPHA
+    assert not list(work.iterdir())
+
+
+def test_stdin_explicit_config_and_formatting_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _ = _write(tmp_path / ".toml-tidy.toml", _BROKEN_CONFIG)
+    explicit = _write(tmp_path / "explicit.toml", _ALPHA_CONFIG)
+    source = _NATURAL + "\n\n[table]\nz = 1\na = 2\n"
+    runner = CliRunner()
+
+    configured = runner.invoke(
+        app, ["--stdin", "--config", str(explicit)], input=source
+    )
+    overridden = runner.invoke(
+        app,
+        ["--stdin", "--config", str(explicit), "--order", "natural", "--blank-lines"],
+        input=source,
+    )
+
+    assert configured.exit_code == 0, configured.stderr
+    assert configured.stdout.startswith(_ALPHA)
+    assert overridden.exit_code == 0, overridden.stderr
+    assert overridden.stdout == _NATURAL + "\n[table]\na = 2\nz = 1\n"
+
+
+@pytest.mark.parametrize("mode", ["--check", "--diff"])
+def test_stdin_check_and_diff_report_changes(mode: str) -> None:
+    runner = CliRunner()
+    changed = runner.invoke(app, ["--stdin", mode], input="b = 1\na = 2\n")
+    clean = runner.invoke(app, ["--stdin", mode], input="a = 2\nb = 1\n")
+
+    assert changed.exit_code == 1, changed.stderr
+    assert changed.stderr == ""
+    if mode == "--diff":
+        assert changed.stdout.startswith("--- <stdin>\t\n+++ <stdin>\t\n")
+        assert "+a = 2\n" in changed.stdout
+    else:
+        assert changed.stdout == ""
+    assert clean.exit_code == 0, clean.stderr
+    assert clean.stdout == ""
+
+
+@pytest.mark.parametrize("source", [b"key = [\n", _INVALID_UTF8])
+def test_stdin_invalid_input_is_reported(source: bytes) -> None:
+    result = CliRunner().invoke(app, ["--stdin"], input=source)
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith("<stdin>: ")
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    ("arg", "diagnostic"),
+    [
+        ("config.toml", "file paths"),
+        ("--in-place", "--in-place"),
+    ],
+)
+def test_stdin_rejects_paths_and_in_place(arg: str, diagnostic: str) -> None:
+    result = CliRunner().invoke(app, ["--stdin", arg], input="a = 2\n")
+
+    assert result.exit_code == 2
+    assert f"--stdin cannot be combined with {diagnostic}" in _ANSI_CODES.sub(
+        "", result.stderr
+    )
+    assert result.stdout == ""
+
+
+def test_supplying_no_input_is_a_usage_error() -> None:
+    result = CliRunner().invoke(app, [])
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "Missing argument" in _ANSI_CODES.sub("", result.stderr)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="named pipes require POSIX")
 @pytest.mark.parametrize(
     ("mode", "symlink"),

@@ -20,7 +20,14 @@ It preserves array-of-tables element order and only recursively processes eligib
 
 ## Command-Line Contract
 
-`toml-tidy PATH` writes the sorted document to standard output; stdout mode takes exactly one path, and multiple paths require `--in-place` or `--check` so separate documents are never concatenated.
+`toml-tidy PATH` writes the sorted document to standard output.
+The default output mode takes one path.
+Multiple paths require `--check`, `--diff`, or `--in-place`.
+
+`toml-tidy --stdin` reads one UTF-8 document and uses the same sort and formatting settings as a file input.
+It accepts `--check` and `--diff`, with `<stdin>` as the diff header label.
+File operands and `--in-place` are invalid with `--stdin`.
+Implicit configuration discovery starts in the current working directory.
 
 `toml-tidy PATH... --in-place` rewrites each path only when sorting changes it.
 
