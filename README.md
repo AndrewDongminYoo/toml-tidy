@@ -173,6 +173,70 @@ From v0.7.0, the hook only runs on files ending in `.toml` and on `Pipfile`, so 
 
 See the [official Trunk plugin definition](https://github.com/trunk-io/plugins/tree/main/linters/toml-tidy) for setup and runtime requirements.
 
+<!-- cspell:words taplo -->
+
+## Using Taplo alongside toml-tidy
+
+Assign one formatter to each file when possible.
+Taplo 0.10.0 can reverse toml-tidy's natural key order when `reorder_keys` is enabled.
+Taplo can also fold an array that `toml-tidy --line-width` expanded if the array fits on one line at Taplo's width.
+[Taplo formatter options](https://taplo.tamasfe.dev/configuration/formatter-options.html)
+
+### Use a different formatter for each file
+
+Put this in the repository root's `.taplo.toml` to leave `pyproject.toml` to toml-tidy.
+
+```toml
+exclude = ["**/pyproject.toml"]
+```
+
+Run these commands from the repository root.
+
+```bash
+toml-tidy --in-place pyproject.toml
+taplo fmt
+```
+
+Taplo skips `pyproject.toml` and still formats other TOML files.
+For example, it changes `port=8080` to `port = 8080` in `settings.toml`.
+
+### Run both checks on the same file
+
+Use this `.taplo.toml` when both tools must check `pyproject.toml`.
+Remove any global exclusion for that file so the rule can apply.
+The file-specific rule keeps Taplo from reordering keys or changing whether an array spans multiple lines.
+It also matches the four-space indentation toml-tidy uses for expanded arrays.
+[Taplo file-specific rules](https://taplo.tamasfe.dev/configuration/file.html#rules)
+
+```toml
+[[rule]]
+include = ["**/pyproject.toml"]
+
+[rule.formatting]
+array_auto_collapse = false
+array_auto_expand = false
+indent_string = "    "
+reorder_keys = false
+```
+
+To try the shared check, save the following as `pyproject.toml` in a scratch directory with this `.taplo.toml`.
+
+```toml
+[tool.example]
+item10 = true
+item2 = false
+names = [ "alpha-example", "beta-example", "gamma-example" ]
+```
+
+Format the file once, then run both checks.
+Both checks exit with status `0` for this example with Taplo 0.10.0 and a toml-tidy line width of 40.
+
+```bash
+toml-tidy --in-place --line-width 40 pyproject.toml
+taplo fmt --check pyproject.toml
+toml-tidy --check --line-width 40 pyproject.toml
+```
+
 ## Ordering
 
 `natural` is the default and compares digit runs numerically, so `item2` precedes `item10`.
