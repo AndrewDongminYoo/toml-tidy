@@ -809,9 +809,18 @@ def sort_file(
     # the loop runs, breaking the "one bad file does not stop the rest"
     # contract. _process_input reports such errors for each input.
     paths: Annotated[list[Path] | None, typer.Argument()] = None,
-    in_place: Annotated[bool, typer.Option("--in-place")] = False,
-    check: Annotated[bool, typer.Option("--check")] = False,
-    diff: Annotated[bool, typer.Option("--diff")] = False,
+    in_place: Annotated[
+        bool, typer.Option("--in-place", help="Rewrite files that need changes.")
+    ] = False,
+    check: Annotated[
+        bool, typer.Option("--check", help="Check for changes without writing files.")
+    ] = False,
+    diff: Annotated[
+        bool,
+        typer.Option(
+            "--diff", help="Print a unified diff for input that would change."
+        ),
+    ] = False,
     stdin: Annotated[
         bool, typer.Option("--stdin", help="Read TOML from stdin.")
     ] = False,
@@ -825,7 +834,18 @@ def sort_file(
     # other configuration file, not as a Click usage error.
     config: Annotated[Path | None, typer.Option("--config")] = None,
 ) -> None:
-    """Sort TOML keys while preserving table hierarchy."""
+    """Sort TOML keys while preserving table hierarchy.
+
+    By default, write one sorted document to stdout.
+
+    Multiple paths require --check, --diff, or --in-place.
+    These modes are mutually exclusive.
+
+    Exit status 0 means success.
+    Exit status 1 means --check or --diff found changes.
+    Exit status 2 means a usage or processing error.
+    For multiple paths, the highest exit status wins.
+    """
     if stdin and (paths or in_place):
         conflict = "file paths" if paths else "--in-place"
         message = f"--stdin cannot be combined with {conflict}"
