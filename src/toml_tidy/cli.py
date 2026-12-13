@@ -67,6 +67,8 @@ _PYPROJECT: Final = "pyproject.toml"
 # Per directory, the first of these that applies wins (Ruff's order).
 _CONFIG_FILES: Final = (".toml-tidy.toml", "toml-tidy.toml", _PYPROJECT)
 _IS_WINDOWS: Final = os.name == "nt"
+# cspell:words NONBLOCK
+_NO_WAIT_OPEN_FLAG: Final = os.O_NONBLOCK if hasattr(os, "O_NONBLOCK") else 0
 _ACL_TYPE_EXTENDED: Final = 0x00000100  # <sys/acl.h>
 # A NULL acl_get_file is both "this file carries none" and "I could not look".
 # Only these two mean the former, and only the former is safe to replace on.
@@ -138,6 +140,18 @@ def _as_table(value: object) -> dict[str, object]:
     return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
+def _open_without_waiting(path: str | Path, flags: int) -> int:
+    """Open without waiting for a peer if the path was replaced with a pipe."""
+    return os.open(path, flags | _NO_WAIT_OPEN_FLAG)
+
+
+def _require_regular_file(source_stat: os.stat_result) -> None:
+    """Reject a file type that the CLI should not read."""
+    if not stat.S_ISREG(source_stat.st_mode):
+        message = "not a regular file"
+        raise OSError(errno.EINVAL, message)
+
+
 def _load_section(path: Path) -> dict[str, object] | None:
     """Read the settings that a configuration file holds.
 
@@ -146,7 +160,9 @@ def _load_section(path: Path) -> dict[str, object] | None:
     returns ``None`` when that table is absent.
     """
     try:
-        with path.open("rb") as handle:
+        _require_regular_file(path.stat())
+        with open(path, "rb", opener=_open_without_waiting) as handle:
+            _require_regular_file(os.fstat(handle.fileno()))
             document: dict[str, object] = tomllib.load(handle)
     except (
         tomllib.TOMLDecodeError,
@@ -619,7 +635,7 @@ def _write_existing(path: Path, content: str, target_stat: os.stat_result) -> No
 
     # Open without truncating and recheck the descriptor immediately before
     # emptying it, after the capability lookup.
-    descriptor = os.open(path, os.O_WRONLY)
+    descriptor = _open_without_waiting(path, os.O_WRONLY)
     try:
         _refuse_file_capabilities(descriptor, path)
         _require_unchanged_file(os.fstat(descriptor), target_stat, path)
@@ -732,7 +748,7 @@ def _atomic_write(path: Path, content: str, read_stat: os.stat_result) -> None:
     if not target_stat.st_mode & (stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH):
         raise PermissionError(13, "Permission denied", str(path))
 
-    writable_descriptor = os.open(target, os.O_WRONLY)
+    writable_descriptor = _open_without_waiting(target, os.O_WRONLY)
     os.close(writable_descriptor)
     if _IS_WINDOWS or target_stat.st_nlink > 1 or _HAS_ACL(target):
         _write_existing(target, content, target_stat)
@@ -899,8 +915,12 @@ def _process_file(
 
     held: int | None = None
     try:
-        with path.open(encoding="utf-8", newline="") as handle:
+        _require_regular_file(path.stat())
+        with open(
+            path, encoding="utf-8", newline="", opener=_open_without_waiting
+        ) as handle:
             read_stat = os.fstat(handle.fileno())
+            _require_regular_file(read_stat)
             raw_source = handle.read()
             if in_place:
                 # Kept open until the write ends, so the file's inode number
