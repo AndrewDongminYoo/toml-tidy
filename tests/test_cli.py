@@ -152,13 +152,24 @@ _BROKEN_CONFIG = 'order = "bogus"\n'  # exits 2 if anything reads it
 # cspell:words mkfifo
 
 
-def test_help_when_called_without_arguments() -> None:
+@pytest.mark.parametrize("width", [72, 100])
+def test_help_explains_modes_and_exit_statuses(width: int) -> None:
     runner = CliRunner()
 
-    result = runner.invoke(app, ["--help"])
+    result = runner.invoke(app, ["--help"], env={"COLUMNS": str(width)})
 
     assert result.exit_code == 0
-    assert "Sort TOML keys while preserving table hierarchy." in result.output
+    output = " ".join(_ANSI_CODES.sub("", result.stdout).replace("│", " ").split())
+    assert "Sort TOML keys while preserving table hierarchy." in output
+    assert "By default, write one sorted document to stdout." in output
+    assert "Multiple paths require --check, --diff, or --in-place." in output
+    assert "Check for changes without writing files." in output
+    assert "Print a unified diff for input that would change." in output
+    assert "Rewrite files that need changes." in output
+    assert "Exit status 0 means success." in output
+    assert "Exit status 1 means --check or --diff found changes." in output
+    assert "Exit status 2 means a usage or processing error." in output
+    assert "For multiple paths, the highest exit status wins." in output
 
 
 def test_stdin_sorts_utf8_and_preserves_crlf() -> None:
