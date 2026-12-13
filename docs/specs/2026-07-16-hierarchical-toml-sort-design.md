@@ -24,6 +24,11 @@ It preserves array-of-tables element order and only recursively processes eligib
 
 `toml-tidy PATH... --in-place` rewrites each path only when sorting changes it.
 
+Every input operand must resolve to a regular file.
+The CLI checks the resolved file type before opening it and verifies the opened descriptor before reading.
+On POSIX it opens file operands in non-blocking mode, so replacing a path with a named pipe between checks does not stall the command.
+Configuration reads use the same checks because an operand such as `pyproject.toml` can also be opened during discovery.
+
 `toml-tidy PATH... --check` writes no file, returns zero when every path is already sorted, and returns one when sorting would change any of them.
 
 With multiple paths the command processes every file and returns the worst exit code: two for any error, else one for any check difference, else zero.

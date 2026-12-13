@@ -9,6 +9,7 @@ import tomllib
 from collections import Counter
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from textwrap import dedent
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Self, TextIO, cast
 
 import pytest
@@ -148,6 +149,7 @@ _NATURAL = "item2 = 1\nitem10 = 2\n"  # the default order leaves it alone
 _ALPHA = "item10 = 2\nitem2 = 1\n"  # what `order = "alpha"` makes of it
 _ALPHA_CONFIG = 'order = "alpha"\n'
 _BROKEN_CONFIG = 'order = "bogus"\n'  # exits 2 if anything reads it
+# cspell:words mkfifo
 
 
 def test_help_when_called_without_arguments() -> None:
@@ -157,6 +159,114 @@ def test_help_when_called_without_arguments() -> None:
 
     assert result.exit_code == 0
     assert "Sort TOML keys while preserving table hierarchy." in result.output
+
+
+@pytest.mark.skipif(os.name != "posix", reason="named pipes require POSIX")
+@pytest.mark.parametrize(
+    ("mode", "symlink"),
+    [
+        pytest.param("", False, id="stdout"),
+        pytest.param("--check", False, id="check"),
+        pytest.param("--diff", False, id="diff"),
+        pytest.param("--in-place", False, id="in-place"),
+        pytest.param("", True, id="symlink"),
+    ],
+)
+def test_fifo_input_is_rejected_without_blocking(
+    tmp_path: Path, mode: str, *, symlink: bool
+) -> None:
+    fifo = tmp_path / "pipe.toml"
+    os.mkfifo(fifo)
+    target = fifo
+    if symlink:
+        target = tmp_path / "link.toml"
+        target.symlink_to(fifo)
+    broken = tmp_path / "broken.toml"
+    _ = broken.write_text("key = [\n", encoding="utf-8")
+    operands = [str(target)]
+    if mode:
+        operands.extend([str(broken), mode])
+
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", "from toml_tidy.cli import app; app()", *operands],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=3,
+    )
+
+    assert result.returncode == 2
+    assert result.stderr.startswith(f"{target}: ")
+    assert "not a regular file" in result.stderr
+    assert result.stdout == ""
+    if mode:
+        assert f"{broken}: " in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="named pipes require POSIX")
+@pytest.mark.parametrize("phase", ["config", "read", "write"])
+def test_path_replaced_with_fifo_during_open_does_not_block(
+    tmp_path: Path, phase: str
+) -> None:
+    target = tmp_path / ("pyproject.toml" if phase == "config" else "config.toml")
+    _ = target.write_bytes(b"b = 1\na = 2\n")
+    fifo = tmp_path / "pipe.toml"
+    os.mkfifo(fifo)
+    script = dedent("""\
+        import os
+        import sys
+        from pathlib import Path
+
+        from toml_tidy.cli import app
+
+        phase = sys.argv.pop(1)
+        fifo = Path(sys.argv.pop(1))
+        target = Path(sys.argv[1])
+        real_is_file = Path.is_file
+        real_open = os.open
+
+        def probe_then_swap(path):
+            exists = real_is_file(path)
+            if path == target and exists:
+                fifo.replace(target)
+            return exists
+
+        def swap_then_open(path, flags, *args, **kwargs):
+            if Path(path) == target and bool(flags & os.O_WRONLY) == (phase == "write"):
+                fifo.replace(target)
+            return real_open(path, flags, *args, **kwargs)
+
+        if phase == "config":
+            Path.is_file = probe_then_swap
+        else:
+            os.open = swap_then_open
+        app()
+        """)
+    command = [sys.executable, "-c", script, phase, str(fifo), str(target)]
+    if phase == "write":
+        command.append("--in-place")
+
+    result = subprocess.run(  # noqa: S603
+        command, capture_output=True, check=False, text=True, timeout=3
+    )
+
+    assert result.returncode == 2
+    assert result.stderr.startswith(f"{target}: ")
+    assert result.stdout == ""
+    assert stat.S_ISFIFO(target.stat().st_mode)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlink creation requires POSIX")
+def test_standard_output_accepts_a_symlink_to_a_regular_file(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    _ = path.write_bytes(b"b = 1\na = 2\n")
+    link = tmp_path / "linked.toml"
+    link.symlink_to(path)
+
+    result = CliRunner().invoke(app, [str(link)])
+
+    assert result.exit_code == 0
+    assert result.output == "a = 2\nb = 1\n"
 
 
 def test_check_when_input_requires_sorting(tmp_path: Path) -> None:

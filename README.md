@@ -44,6 +44,8 @@ toml-tidy config/*.toml --in-place --scope tables
 ```
 
 The command accepts one or more file paths and processes each one, so it works directly as a pre-commit or trunk formatter target.
+Each path must name a regular file or a symlink to a regular file.
+Other paths, including named pipes and directories, produce a file error with status `2`.
 
 Without `--in-place`, sorted TOML is written to standard output; this mode takes exactly one path so separate documents never get concatenated.
 
