@@ -143,7 +143,14 @@ A set-user-ID or set-group-ID target is refused on the rewrite-in-place path rat
 
 A target that may carry Linux file capabilities (`security.capability`, or an attribute list that cannot be read) is refused on the rewrite-in-place path for the same reason: the kernel drops file capabilities on the first write. On the atomic path a caller allowed to set them carries them across and the file is sorted; otherwise the replacement lacks them, the comparison sends the file to the rewrite-in-place path, and it is refused there.
 
-In-place output writes only to the file that was read. The device and inode of the open source are recorded, and a duplicate of its descriptor stays open until the write ends, so that inode number cannot be reused meanwhile. The path is compared with them after it is resolved again for writing, once more just before the replacement is renamed into place (with `lstat`, because the rename overwrites the directory entry itself, even a symlink), and on the rewrite-in-place path against the opened descriptor before it is truncated. A mismatch exits with code two and leaves both files untouched. The only remaining gap is between the last comparison and the rename itself, because the standard library offers no atomic exchange that also checks identity.
+In-place output records the open source's device, inode, size, and modification time before reading.
+On POSIX it also records the metadata change time, which can reveal edits even when the modification time was restored.
+A duplicate of the source descriptor stays open until the write ends so the inode number cannot be reused meanwhile.
+The resolved target is compared against the recorded state before preparing the write.
+The comparison runs again immediately before replacing the target, using `lstat` to check the directory entry itself, or immediately before truncating the opened descriptor.
+A mismatch exits with status `2` and leaves the file untouched.
+Detection depends on the filesystem reporting a change before the final comparison.
+An edit after that comparison can still race with the write.
 
 `--in-place` and `--check` are mutually exclusive.
 

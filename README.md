@@ -56,6 +56,7 @@ A file that requires sorting but whose path `patch` would not read back as exact
 `--diff` cannot be combined with `--in-place` or `--check`.
 
 `--in-place` rewrites each file only when sorting changes it.
+If it detects another edit before writing, it reports the affected path on standard error, skips the write, and exits with status `2`.
 
 With multiple paths the worst exit code wins: `2` for any error, else `1` for any `--check` or `--diff` difference, else `0`; an error in one file does not stop the remaining files.
 
