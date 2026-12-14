@@ -4,13 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+<!-- cspell:words taplo -->
+
 ## Unreleased
+
+## [v0.8.0] — 2026-12-14
 
 ### Added
 
+- `--stdin` reads one UTF-8 TOML document from standard input and supports `--check` and `--diff`.
+- Key-path overrides can pin entries with `first` and `last` or keep unpinned entries in their original order with `sort = false`.
 - `sort-arrays = true` in a key-path override sorts matching string or numeric arrays while retaining each value's comments.
 - `--grouped` (config: `grouped = true`) sorts keys within blank-line-separated groups and preserves their headings.
   With `--blank-lines`, one blank line remains between groups.
+
+### Changed
+
+- `--help` explains the CLI modes and their exit statuses.
+- The README shows how to use Taplo and toml-tidy together, including file-specific settings for shared inputs.
+
+### Fixed
+
+- `--in-place` detects when a file has changed or a path points to a different file before writing and reports an error.
+- File input rejects non-regular paths such as directories and named pipes without waiting for data.
+- On Linux, `--in-place` keeps the original inode when the replacement's extended attributes cannot be verified to match.
+- Sorting split table declarations preserves value paths, array-of-tables element order, and comments.
+- Header comment handling takes linear time in the number of sibling tables.
+- `--line-width` skips array expansions that would cause excessive output growth from repeated indentation.
+- CLI errors escape terminal control characters and line separators.
 
 ## [v0.7.0] — 2026-10-27
 
@@ -115,6 +136,7 @@ Initial release.
 - Robust error contract: parse, encoding, filesystem, and recursion errors report `{path}: {message}` on stderr with exit code `2` and no traceback.
 - Python 3.12+ support, MIT license.
 
+[v0.8.0]: https://github.com/AndrewDongminYoo/toml-tidy/compare/v0.7.0...v0.8.0
 [v0.7.0]: https://github.com/AndrewDongminYoo/toml-tidy/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/AndrewDongminYoo/toml-tidy/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/AndrewDongminYoo/toml-tidy/compare/v0.4.1...v0.5.0
