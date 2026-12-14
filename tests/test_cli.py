@@ -2115,6 +2115,44 @@ def test_grouped_cli_flag_and_configuration(
     assert result.output == expected
 
 
+@pytest.mark.parametrize(
+    ("last_rule", "array"),
+    [
+        ("", '[ "item2", "item10" ]'),
+        ('\n[[overrides]]\npath = "features.items"\n', '[ "item10", "item2" ]'),
+    ],
+)
+def test_configured_array_sort_uses_override_path(
+    tmp_path: Path, last_rule: str, array: str
+) -> None:
+    config = tmp_path / "toml-tidy.toml"
+    _ = config.write_text(
+        '[[overrides]]\npath = "features.*"\nsort-arrays = true\n' + last_rule,
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        ["--stdin", "--config", str(config), "--order", "version"],
+        input='[features]\nitems = ["item10", "item2"]\n',
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == f"[features]\nitems = {array}\n"
+
+
+def test_configured_array_sort_rejects_invalid_setting(tmp_path: Path) -> None:
+    config = tmp_path / "toml-tidy.toml"
+    _ = config.write_text(
+        '[[overrides]]\npath = "features.*"\nsort-arrays = "yes"\n', encoding="utf-8"
+    )
+    result = CliRunner().invoke(
+        app, ["--stdin", "--config", str(config)], input="items = [2, 1]\n"
+    )
+
+    assert result.exit_code == 2
+    assert "overrides[0].sort-arrays must be a boolean" in result.stderr
+
+
 def test_blank_lines_flag_normalizes_blank_lines(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     _ = path.write_text("[y]\nq = 1\n\n\n[x]\np = 1\n", encoding="utf-8")

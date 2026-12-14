@@ -81,7 +81,7 @@ Combining `--stdin` with a file path or `--in-place` is a usage error.
 
 `--blank-lines` normalizes blank lines before table headers and at group boundaries when grouped sorting is enabled.
 
-`--line-width` expands single-line arrays whose line would be wider than the given column count; with no value set, every array keeps its own layout.
+`--line-width` expands single-line arrays whose line would be wider than the given column count.
 
 ## Configuration
 
@@ -100,7 +100,7 @@ line-width = 88     # omit to leave array layout alone
 
 `first` pins top-level entries by name, in the listed order, ahead of their sorted siblings; it never applies inside nested tables, and it has no CLI flag.
 
-`[[overrides]]` sets ordering rules for the tables at one key path, and has no CLI flag:
+`[[overrides]]` sets ordering rules for tables and arrays by key path.
 
 ```toml
 # toml-tidy.toml
@@ -273,13 +273,38 @@ Inline comments and key quoting remain attached to their parsed `tomlkit` items.
 
 Every non-empty single-line array uses one space after `[` and before `]`, and one space after each separating comma with none before it.
 A trailing comma keeps its place at the end of the array.
-Empty and multi-line arrays keep their source layout.
+Empty arrays keep their source layout.
+Multi-line arrays keep their layout unless array value ordering is enabled for their path.
 
 Keys inside inline tables are not reordered.
 
+## Array value ordering
+
+Set `sort-arrays = true` in an override to sort array values at matching key paths.
+The last matching override determines whether an array is sorted.
+
+```toml
+[[overrides]]
+path = "features.*"
+sort-arrays = true
+
+[[overrides]]
+path = "project.classifiers"
+sort-arrays = true
+```
+
+String arrays use the active `--order` mode.
+Arrays containing integers and floats use numeric order, with NaNs last.
+Other arrays keep their value order, including arrays of mixed strings and numbers, Boolean arrays, and arrays without an enabling override.
+The normal spacing and line-width rules still apply.
+
+Inside a multi-line array, standalone comments move with the following value and inline comments move with their value.
+Comments after the last value stay at the end.
+`--scope tables` leaves array value order unchanged.
+
 ## Line width
 
-`--line-width` (config: `line-width = 88`) is unset by default and runs after sorting.
+`--line-width` (config: `line-width = 88`) is unset by default and runs after key and table sorting.
 It only ever expands an array onto several lines; it never joins a multi-line array back into one.
 
 - An array is measured as the whole line it renders on, including indentation and the key, and is expanded when that line exceeds the given width.
@@ -292,7 +317,7 @@ It only ever expands an array onto several lines; it never joins a multi-line ar
 
 ## Blank lines
 
-`--blank-lines` (config: `blank-lines = true`) is off by default and runs after sorting.
+`--blank-lines` (config: `blank-lines = true`) is off by default and runs after key and table sorting.
 It rewrites blank lines only, never comments or values:
 
 - Exactly one blank line precedes every table and array-of-tables header, above the comment run attached to that header rather than between the comment and the header.

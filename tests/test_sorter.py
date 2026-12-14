@@ -5,7 +5,7 @@ import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
 from toml_tidy import sorter
-from toml_tidy.sorter import OrderMode, Override, Scope, sort_toml
+from toml_tidy.sorter import ArrayOverride, OrderMode, Override, Scope, sort_toml
 
 _sort_document = sorter._sort_document  # pyright: ignore[reportPrivateUsage]
 _sort_key = sorter._sort_key  # pyright: ignore[reportPrivateUsage]
@@ -970,6 +970,148 @@ def test_split_table_keeps_element_order_for_values_that_compare_equal(
 
     assert f"[[x.a.z]]\nv={first}\n[[x.a.z]]\nv={second}\n" in result
     assert sort_toml(result) == result
+
+
+@pytest.mark.parametrize(
+    ("order", "ordered"),
+    [(OrderMode.NATURAL, ["item2", "item10"]), (OrderMode.ALPHA, ["item10", "item2"])],
+)
+def test_array_override_sorts_only_matching_homogeneous_arrays(
+    order: OrderMode, ordered: list[str]
+) -> None:
+    source = (
+        '[features]\nchosen = ["item10", "item2"]\n'
+        'mixed = ["item2", 1, "item10"]\n'
+        '[other]\nunchosen = ["item10", "item2"]\n'
+    )
+    overrides = (ArrayOverride(("features", "*")),)
+
+    output = sort_toml(source, order, array_overrides=overrides)
+
+    assert tomllib.loads(output) == {
+        "features": {"chosen": ordered, "mixed": ["item2", 1, "item10"]},
+        "other": {"unchosen": ["item10", "item2"]},
+    }
+    assert sort_toml(output, order, array_overrides=overrides) == output
+
+
+@pytest.mark.parametrize("linesep", ["\n", "\r\n"])
+def test_configured_array_sort_keeps_per_value_comments(linesep: str) -> None:
+    source = (
+        'items = [\n  # zebra\n  "z", # z-tail\n'
+        '  # apple\n  "a" # a-tail\n  # footer\n]\n'
+    ).replace("\n", linesep)
+    expected = (
+        'items = [\n  # apple\n  "a", # a-tail\n'
+        '  # zebra\n  "z" # z-tail\n  # footer\n]\n'
+    ).replace("\n", linesep)
+    overrides = (ArrayOverride(("items",)),)
+
+    output = sort_toml(source, array_overrides=overrides)
+
+    assert output == expected
+    assert tomllib.loads(output) == {"items": ["a", "z"]}
+    assert sort_toml(output, array_overrides=overrides) == output
+
+
+def test_configured_number_arrays_use_numeric_order() -> None:
+    source = "numbers = [10, -inf, 2.5, 2, +inf, nan]\n"
+    overrides = (ArrayOverride(("numbers",)),)
+
+    output = sort_toml(source, OrderMode.ALPHA, array_overrides=overrides)
+
+    assert output == "numbers = [ -inf, 2, 2.5, 10, +inf, nan ]\n"
+    assert sort_toml(output, OrderMode.ALPHA, array_overrides=overrides) == output
+
+
+def test_array_override_matches_logical_paths_and_last_override() -> None:
+    source = (
+        'dotted.key = ["b", "a"]\n'
+        '"literal.key" = ["b", "a"]\n'
+        'inline = { child = ["b", "a"] }\n'
+        '[[target]]\ninclude = ["b", "a"]\nexclude = ["b", "a"]\n'
+    )
+    overrides = (
+        ArrayOverride(("dotted", "key")),
+        ArrayOverride(("literal.key",)),
+        ArrayOverride(("inline", "child")),
+        ArrayOverride(("target", "*")),
+        ArrayOverride(("target", "exclude"), sort=False),
+    )
+
+    output = sort_toml(source, array_overrides=overrides)
+
+    assert tomllib.loads(output) == {
+        "dotted": {"key": ["a", "b"]},
+        "literal.key": ["a", "b"],
+        "inline": {"child": ["a", "b"]},
+        "target": [{"include": ["a", "b"], "exclude": ["b", "a"]}],
+    }
+    assert tomllib.loads(
+        sort_toml(source, scope=Scope.TABLES, array_overrides=overrides)
+    ) == (tomllib.loads(source))
+    assert sort_toml(output, array_overrides=overrides) == output
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'items = [ "b", "c", # c\n "a"]\n',
+        'items = [ "c" # c\n, "a", "b"]\n',
+        'items = [ # c\n "c", "a", "b"]\n',
+    ],
+    ids=["move-inline-to-last", "comma-after-comment", "move-opening-comment"],
+)
+def test_configured_array_reordering_keeps_comment_on_its_value(source: str) -> None:
+    overrides = (ArrayOverride(("items",)),)
+
+    output = sort_toml(source, array_overrides=overrides)
+
+    assert tomllib.loads(output) == {"items": ["a", "b", "c"]}
+    assert output.count("# c") == 1
+    comment_at = output.index("# c")
+    c_at = output.index('"c"')
+    assert comment_at > output.index('"b"')
+    if source.startswith("items = [ # c"):
+        assert not output[comment_at + len("# c") : c_at].strip()
+        assert comment_at < c_at
+    else:
+        assert c_at < comment_at
+        assert output[c_at + len('"c"') : comment_at].strip() in ("", ",")
+    assert sort_toml(output, array_overrides=overrides) == output
+
+
+@pytest.mark.parametrize(
+    ("source", "ordered"),
+    [
+        (
+            'items = [\n"d",\n\t"c" # inline-c\r\n \t,\n\r\n"a" # inline-a\r\n,"b" ]\n',
+            ["a", "b", "c", "d"],
+        ),
+        ('items = ["b"\n , "a" ]\n', ["a", "b"]),
+    ],
+)
+def test_configured_array_sort_handles_commas_in_layout(
+    source: str, ordered: list[str]
+) -> None:
+    overrides = (ArrayOverride(("items",)),)
+
+    output = sort_toml(source, array_overrides=overrides)
+
+    assert tomllib.loads(output) == {"items": ordered}
+    assert "\n" in output.removesuffix("\n")
+    assert sort_toml(output, array_overrides=overrides) == output
+
+
+def test_array_comment_after_comma_on_its_own_line_moves_with_next_value() -> None:
+    source = 'items = ["b"\n,# lead-a\n"a"]\n'
+    overrides = (ArrayOverride(("items",)),)
+
+    output = sort_toml(source, array_overrides=overrides)
+
+    assert tomllib.loads(output) == {"items": ["a", "b"]}
+    assert '# lead-a\n"a"' in output
+    assert sort_toml(output, array_overrides=overrides) == output
 
 
 def test_superseded_unsorted_override_has_no_effect() -> None:
