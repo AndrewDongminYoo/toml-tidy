@@ -75,6 +75,7 @@ def sort_toml(  # noqa: PLR0913
     first: tuple[str, ...] = (),
     *,
     blank_lines: bool = False,
+    grouped: bool = False,
     line_width: int | None = None,
     overrides: tuple[Override, ...] = (),
 ) -> str:
@@ -92,8 +93,9 @@ def sort_toml(  # noqa: PLR0913
 
     ``first`` pins top-level entries whose leading key segment matches a
     listed name, in listed order, ahead of their sorted siblings; it never
-    applies inside nested tables. ``blank_lines`` additionally normalizes
-    blank lines to exactly one before every table header and none elsewhere.
+    applies inside nested tables. ``grouped`` limits direct-key sorting to
+    blank-line-separated groups. ``blank_lines`` keeps one blank line before
+    each table header and between groups when grouped sorting is enabled.
     ``line_width`` expands single-line arrays whose rendered line is wider
     than the given column count; ``None`` leaves every array's layout alone.
     ``overrides`` applies per-table ordering rules; when several match one
@@ -111,6 +113,7 @@ def sort_toml(  # noqa: PLR0913
         scope=scope,
         first=first,
         blank_lines=blank_lines,
+        grouped=grouped,
         line_width=line_width,
         overrides=overrides,
     )
@@ -213,6 +216,7 @@ def _sort_document(  # noqa: PLR0913
     first: tuple[str, ...] = (),
     *,
     blank_lines: bool = False,
+    grouped: bool = False,
     line_width: int | None = None,
     overrides: tuple[Override, ...] = (),
     table_merge: _TableMerge | None = None,
@@ -243,12 +247,15 @@ def _sort_document(  # noqa: PLR0913
         overrides=overrides,
         path=(),
         table_merge=merge,
+        grouped=grouped,
     )
     _normalize_inline_array_whitespace(container)
     if line_width is not None:
         _expand_wide_arrays(container, line_width)
     if blank_lines:
-        _normalize_blank_lines(container, separate_first=False, followed=False)
+        _normalize_blank_lines(
+            container, separate_first=False, followed=False, grouped=grouped
+        )
     _restore_maps(container)
 
 
@@ -429,8 +436,9 @@ def _normalize_blank_lines(
     separate_first: bool,
     followed: bool,
     linesep: str = "\n",
+    grouped: bool = False,
 ) -> None:
-    """Rewrite trivia runs to one blank line before a table header, none elsewhere.
+    """Normalize blank lines around table declarations and key groups.
 
     Each boundary's blank line has exactly one owner, so no boundary can end
     up doubled or empty. A separator before a table header belongs to this
@@ -469,6 +477,19 @@ def _normalize_blank_lines(
         separate = (
             declaration and not after_declaration and (bool(result) or separate_first)
         )
+        if grouped and result and not declaration and not after_declaration:
+            boundary = _key_group_boundary(run)
+            if boundary is not None:
+                result.extend(
+                    _rebuild_run(
+                        run[:boundary],
+                        separate=False,
+                        previous=result,
+                        fallback=linesep,
+                    )
+                )
+                run = run[boundary:]
+                separate = True
         result.extend(
             _rebuild_run(run, separate=separate, previous=result, fallback=linesep)
         )
@@ -476,7 +497,10 @@ def _normalize_blank_lines(
         result.append(entry)
         if declaration:
             _normalize_children(
-                item, followed=index < last or followed, linesep=linesep
+                item,
+                followed=index < last or followed,
+                linesep=linesep,
+                grouped=grouped,
             )
         after_declaration = declaration
 
@@ -491,7 +515,9 @@ def _normalize_blank_lines(
     body[:] = result
 
 
-def _normalize_children(item: Item, *, followed: bool, linesep: str) -> None:
+def _normalize_children(
+    item: Item, *, followed: bool, linesep: str, grouped: bool
+) -> None:
     """Normalize the bodies a declaration owns, tracking rendered neighbours."""
     match item:
         case Table():
@@ -500,6 +526,7 @@ def _normalize_children(item: Item, *, followed: bool, linesep: str) -> None:
                 separate_first=not item.is_super_table(),
                 followed=followed,
                 linesep=_header_linesep(item, linesep),
+                grouped=grouped,
             )
         case AoT():
             for index, table in enumerate(item.body):
@@ -508,6 +535,7 @@ def _normalize_children(item: Item, *, followed: bool, linesep: str) -> None:
                     separate_first=True,
                     followed=index < len(item.body) - 1 or followed,
                     linesep=_header_linesep(table, linesep),
+                    grouped=grouped,
                 )
         case _:
             pass
@@ -584,13 +612,16 @@ def _sort_container(  # noqa: PLR0913
     overrides: tuple[Override, ...],
     path: tuple[str, ...],
     table_merge: _TableMerge,
+    grouped: bool,
 ) -> None:
     """Sort direct key segments and then visit descendant table containers.
 
     ``rules`` orders this container's own body; each child table at
     ``(*path, key)`` gets the last override matching that path, or none.
     """
-    container.body[:] = _sort_segments(container.body, order, scope, rules, table_merge)
+    container.body[:] = _sort_segments(
+        container.body, order, scope, rules, table_merge, grouped=grouped
+    )
 
     for key, item in container.body:
         if key is None or not isinstance(item, Table | AoT):
@@ -607,6 +638,7 @@ def _sort_container(  # noqa: PLR0913
                 overrides=overrides,
                 path=child_path,
                 table_merge=table_merge,
+                grouped=grouped,
             )
 
     container.body[:] = _restore_comment_attachment(container.body)
@@ -650,12 +682,14 @@ def _rebuild_map(container: Container) -> None:
     container._map = new_map  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
 
 
-def _sort_segments(
+def _sort_segments(  # noqa: PLR0913
     entries: list[BodyEntry],
     order: OrderMode,
     scope: Scope,
     rules: Override,
     table_merge: _TableMerge,
+    *,
+    grouped: bool,
 ) -> list[BodyEntry]:
     """Sort direct keys and sibling tables without crossing their boundaries."""
     sorted_entries: list[BodyEntry] = []
@@ -666,7 +700,11 @@ def _sort_segments(
         skip = (kind == "key" and scope is Scope.TABLES) or (
             kind == "table" and scope is Scope.KEYS
         )
-        return segment if skip else _sort_segment(segment, order, rules, table_merge)
+        if skip:
+            return segment
+        if grouped and kind == "key":
+            return _sort_key_groups(segment, order, rules, table_merge)
+        return _sort_segment(segment, order, rules, table_merge)
 
     for entry in entries:
         key, item = entry
@@ -695,6 +733,52 @@ def _sort_segments(
 
     sorted_entries.extend(flush(segment, segment_kind))
     return sorted_entries
+
+
+def _key_group_boundary(trivia: list[BodyEntry]) -> int | None:
+    """Find the last blank run separating one key from the next key's heading."""
+    start = 0
+    boundary = None
+    for index, (_, item) in enumerate(trivia):
+        if not isinstance(item, Whitespace):
+            start = index + 1
+        elif "\n" in item.as_string():
+            boundary = start
+    return boundary
+
+
+def _sort_key_groups(
+    entries: list[BodyEntry],
+    order: OrderMode,
+    rules: Override,
+    table_merge: _TableMerge,
+) -> list[BodyEntry]:
+    """Sort each key group and keep its leading trivia in place."""
+    result: list[BodyEntry] = []
+    start = 0
+    previous_key: int | None = None
+
+    def emit(end: int) -> None:
+        group = entries[start:end]
+        first_key = next(
+            (index for index, (key, _) in enumerate(group) if key is not None),
+            len(group),
+        )
+        result.extend(group[:first_key])
+        result.extend(_sort_segment(group[first_key:], order, rules, table_merge))
+
+    for index, (key, _) in enumerate(entries):
+        if key is None:
+            continue
+        if previous_key is not None:
+            boundary = _key_group_boundary(entries[previous_key + 1 : index])
+            if boundary is not None:
+                end = previous_key + 1 + boundary
+                emit(end)
+                start = end
+        previous_key = index
+    emit(len(entries))
+    return result
 
 
 def _sort_segment(

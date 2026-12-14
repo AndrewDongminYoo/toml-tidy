@@ -76,7 +76,10 @@ Combining `--stdin` with a file path or `--in-place` is a usage error.
 
 `--scope` limits what gets sorted: `all` (default) sorts everything, `tables` sorts only sibling table declarations, and `keys` sorts only direct key-value entries.
 
-`--blank-lines` additionally normalizes blank lines to exactly one before every table header and none anywhere else; `--no-blank-lines` (the default) leaves every blank line where it was.
+`--grouped` sorts direct keys within blank-line-separated groups while keeping the groups and their headings in place.
+`--no-grouped` overrides a configured `grouped = true`.
+
+`--blank-lines` normalizes blank lines before table headers and at group boundaries when grouped sorting is enabled.
 
 `--line-width` expands single-line arrays whose line would be wider than the given column count; with no value set, every array keeps its own layout.
 
@@ -91,6 +94,7 @@ order = "natural"   # "alpha" | "version"
 scope = "all"       # "tables" | "keys"
 first = ["project", "build-system"]
 blank-lines = false # true normalizes blank lines
+grouped = false     # true sorts keys only within blank-line groups
 line-width = 88     # omit to leave array layout alone
 ```
 
@@ -292,7 +296,8 @@ It only ever expands an array onto several lines; it never joins a multi-line ar
 It rewrites blank lines only, never comments or values:
 
 - Exactly one blank line precedes every table and array-of-tables header, above the comment run attached to that header rather than between the comment and the header.
-- No blank lines remain between key-value entries, inside a comment run, or at the end of the file.
+- With `--grouped`, exactly one blank line separates adjacent groups of keys.
+- Other blank lines between keys, inside a comment run, and at the end of the file are removed.
 - The document's first rendered line never gains a blank line above it.
 - Blank lines inside multi-line string values belong to the value, not to the layout, and are untouched.
 
@@ -324,6 +329,9 @@ q = 1
 ```
 
 The result is stable, so `--check` reports a file once and reports it clean after `--in-place` fixes it.
+
+Use `--grouped` to keep separate sets of keys in their original order, such as dependency groups headed by `# internal` and `# external`.
+Each group's keys use the active ordering rules and its heading stays above the group.
 
 ## Development
 

@@ -63,6 +63,7 @@ For example, `[plugins."omo-kit"]` and `[plugins.omo]` compare as `omo-kit` and 
 | `scope`       | `Scope.ALL`, `Scope.TABLES`, or `Scope.KEYS`.                   |
 | `first`       | A tuple of strings naming top-level entries to pin.             |
 | `blank_lines` | A `bool`.                                                       |
+| `grouped`     | A `bool`.                                                       |
 | `line_width`  | `None` or a positive integer, excluding `bool`.                 |
 | `overrides`   | A tuple of `Override` values; the last match for a table wins.  |
 
@@ -80,7 +81,7 @@ The closest file is used alone, with no merging across files.
 When the hierarchy holds no configuration file, the first existing file in the user-level `toml-tidy` directory applies (`$XDG_CONFIG_HOME` when absolute, else `~/.config`; on Windows `%APPDATA%`, else `~\AppData\Roaming`).
 A user-level directory that cannot be located or searched counts as holding no file, so the defaults apply.
 
-Supported keys are `order`, `scope`, `first`, `blank-lines`, `line-width`, and `overrides`; CLI flags override `order`, `scope`, `blank-lines`, and `line-width`, while `first` and `overrides` are configuration-only.
+Supported keys are `order`, `scope`, `first`, `blank-lines`, `grouped`, `line-width`, and `overrides`; CLI flags override `order`, `scope`, `blank-lines`, `grouped`, and `line-width`, while `first` and `overrides` are configuration-only.
 
 `first` lists top-level entry names that are pinned ahead of their sorted siblings in the listed order, matched against the leading segment of the parsed key path, and never applies inside nested tables.
 
@@ -133,7 +134,10 @@ Comments directly before a table declaration move with that declaration when sib
 
 Blank lines at the end of a key or table segment stay at that segment boundary.
 
-These blank-line placements hold unless the opt-in `blank-lines` setting is enabled, which rewrites blank lines after sorting to exactly one before every table header and none elsewhere; comments, values, and their attachment are still preserved.
+The opt-in `grouped` setting splits direct-key segments at blank lines and leaves a group's leading trivia ahead of its sorted entries.
+Sorting and pinning apply within each group.
+The opt-in `blank-lines` setting normalizes table separators and retains one blank line at each enabled group boundary.
+The sorter and normalizer identify group boundaries from the same inter-key trivia.
 
 The implementation uses the parsed container body because `tomlkit`'s public mapping mutation API preserves insertion positions instead of exposing an ordering operation.
 
