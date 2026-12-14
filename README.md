@@ -282,6 +282,7 @@ Keys inside inline tables are not reordered.
 
 Set `sort-arrays = true` in an override to sort array values at matching key paths.
 The last matching override determines whether an array is sorted.
+Array element positions add no path segment, so `targets.tags` can match `tags` inside an inline table in the `targets` array.
 
 ```toml
 [[overrides]]

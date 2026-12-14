@@ -324,18 +324,31 @@ def _sort_configured_arrays(
         if key is None:
             continue
         child_path = (*path, key.key)
-        match item:
-            case Array():
-                rule = _match_override(overrides, child_path)
-                if rule is not None and rule.sort and len(item) > 1:
-                    _sort_array_values(item, order)
-            case Table() | InlineTable():
-                _sort_configured_arrays(item.value, order, overrides, child_path)
-            case AoT():
-                for table in item.body:
-                    _sort_configured_arrays(table.value, order, overrides, child_path)
-            case _:
-                continue
+        if isinstance(item, Array) and len(item) > 1:
+            rule = _match_override(overrides, child_path)
+            if rule is not None and rule.sort:
+                _sort_array_values(item, order)
+        _visit_array_descendants(item, order, overrides, child_path)
+
+
+def _visit_array_descendants(
+    item: Item,
+    order: OrderMode,
+    overrides: tuple[ArrayOverride, ...],
+    path: tuple[str, ...],
+) -> None:
+    """Reach named child arrays without adding path segments for array elements."""
+    match item:
+        case Table() | InlineTable():
+            _sort_configured_arrays(item.value, order, overrides, path)
+        case AoT():
+            for table in item.body:
+                _sort_configured_arrays(table.value, order, overrides, path)
+        case Array():
+            for value in cast("list[Item]", item):
+                _visit_array_descendants(value, order, overrides, path)
+        case _:
+            pass
 
 
 def _sort_array_values(array: Array, order: OrderMode) -> None:

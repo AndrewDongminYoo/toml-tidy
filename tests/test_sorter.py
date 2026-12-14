@@ -1053,6 +1053,24 @@ def test_array_override_matches_logical_paths_and_last_override() -> None:
     assert sort_toml(output, array_overrides=overrides) == output
 
 
+def test_array_override_visits_inline_tables_inside_arrays() -> None:
+    source = (
+        'targets = [{ name = "z", tags = ["b", "a"] },'
+        ' [{ name = "a", tags = ["d", "c"] }]]\n'
+    )
+    overrides = (ArrayOverride(("targets", "tags")),)
+
+    output = sort_toml(source, array_overrides=overrides)
+
+    assert tomllib.loads(output) == {
+        "targets": [
+            {"name": "z", "tags": ["a", "b"]},
+            [{"name": "a", "tags": ["c", "d"]}],
+        ]
+    }
+    assert sort_toml(output, array_overrides=overrides) == output
+
+
 @pytest.mark.parametrize(
     "source",
     [
