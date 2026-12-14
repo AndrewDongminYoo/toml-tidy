@@ -2092,6 +2092,29 @@ def test_stdout_preserves_crlf_line_endings(tmp_path: Path) -> None:
     assert result.stdout_bytes == b"a = 2\r\nb = 1\r\n"
 
 
+@pytest.mark.parametrize(
+    ("setting", "flag", "expected"),
+    [
+        ("false", "--grouped", "z = 1\n\na = 2\n"),
+        ("true", None, "z = 1\n\na = 2\n"),
+        ("true", "--no-grouped", "a = 2\nz = 1\n\n"),
+    ],
+)
+def test_grouped_cli_flag_and_configuration(
+    tmp_path: Path, setting: str, flag: str | None, expected: str
+) -> None:
+    config = tmp_path / "pyproject.toml"
+    _ = config.write_text(f"[tool.toml-tidy]\ngrouped = {setting}\n", encoding="utf-8")
+    options = ["--stdin", "--config", str(config)]
+    if flag is not None:
+        options.append(flag)
+
+    result = CliRunner().invoke(app, options, input="z = 1\n\na = 2\n")
+
+    assert result.exit_code == 0
+    assert result.output == expected
+
+
 def test_blank_lines_flag_normalizes_blank_lines(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     _ = path.write_text("[y]\nq = 1\n\n\n[x]\np = 1\n", encoding="utf-8")

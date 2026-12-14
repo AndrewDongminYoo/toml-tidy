@@ -45,7 +45,7 @@ _LONE_LF: Final = re.compile(r"(?<!\r)\n")
 # terminal, so `_report` prints them as escapes.
 _UNPRINTABLE: Final = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 _CONFIG_KEYS: Final = frozenset(
-    {"blank-lines", "first", "line-width", "order", "overrides", "scope"}
+    {"blank-lines", "first", "grouped", "line-width", "order", "overrides", "scope"}
 )
 _OVERRIDE_KEYS: Final = frozenset({"first", "last", "path", "sort"})
 # One segment of an override path: a basic or literal TOML string, or a bare
@@ -132,6 +132,7 @@ class _Settings(NamedTuple):
     scope: Scope
     first: tuple[str, ...]
     blank_lines: bool
+    grouped: bool
     line_width: int | None
     overrides: tuple[Override, ...]
 
@@ -332,6 +333,7 @@ def _resolve_settings(
     order: OrderMode | None,
     scope: Scope | None,
     blank_lines: bool | None,
+    grouped: bool | None,
     line_width: int | None,
 ) -> _Settings:
     """Merge CLI flags over the settings ``section`` read from ``config``.
@@ -352,13 +354,17 @@ def _resolve_settings(
         scope_raw = section.get("scope", Scope.ALL.value)
         scope = _parse_enum(scope_raw, Scope, "scope", config)
     if blank_lines is None:
-        blank_lines = _parse_bool(section.get("blank-lines", False), config)
+        blank_lines = _parse_bool(
+            section.get("blank-lines", False), "blank-lines", config
+        )
+    if grouped is None:
+        grouped = _parse_bool(section.get("grouped", False), "grouped", config)
     if line_width is None:
         line_width = _parse_line_width(section.get("line-width"), config)
     first = _parse_first(section.get("first", []), config)
     overrides = _parse_overrides(section.get("overrides", []), config)
 
-    return _Settings(order, scope, first, blank_lines, line_width, overrides)
+    return _Settings(order, scope, first, blank_lines, grouped, line_width, overrides)
 
 
 def _parse_enum[E: StrEnum](
@@ -376,10 +382,10 @@ def _parse_enum[E: StrEnum](
     raise _ConfigError(message)
 
 
-def _parse_bool(value: object, config: Path | None) -> bool:
+def _parse_bool(value: object, key: str, config: Path | None) -> bool:
     if isinstance(value, bool):
         return value
-    message = f"{config}: blank-lines must be a boolean, got {value!r}"
+    message = f"{config}: {key} must be a boolean, got {value!r}"
     raise _ConfigError(message)
 
 
@@ -829,6 +835,13 @@ def sort_file(
     blank_lines: Annotated[
         bool | None, typer.Option("--blank-lines/--no-blank-lines")
     ] = None,
+    grouped: Annotated[
+        bool | None,
+        typer.Option(
+            "--grouped/--no-grouped",
+            help="Sort keys within blank-line-separated groups.",
+        ),
+    ] = None,
     line_width: Annotated[int | None, typer.Option("--line-width", min=1)] = None,
     # No exists=True: a bad --config reports "{path}: {message}" like any
     # other configuration file, not as a Click usage error.
@@ -869,7 +882,7 @@ def sort_file(
         try:
             section = _load_section(config) or {}
             fixed_settings = _resolve_settings(
-                config, section, order, scope, blank_lines, line_width
+                config, section, order, scope, blank_lines, grouped, line_width
             )
         except _ConfigError as error:
             _report(str(error))
@@ -888,6 +901,7 @@ def sort_file(
                 order=order,
                 scope=scope,
                 blank_lines=blank_lines,
+                grouped=grouped,
                 line_width=line_width,
                 fixed_settings=fixed_settings,
                 discovery=discovery,
@@ -927,6 +941,7 @@ def _process_input(
     order: OrderMode | None,
     scope: Scope | None,
     blank_lines: bool | None,
+    grouped: bool | None,
     line_width: int | None,
     fixed_settings: _Settings | None,
     discovery: _Discovery,
@@ -938,7 +953,7 @@ def _process_input(
             found = _find_config(path, discovery)
             config, section = found if found is not None else (None, {})
             settings = _resolve_settings(
-                config, section, order, scope, blank_lines, line_width
+                config, section, order, scope, blank_lines, grouped, line_width
             )
         except _ConfigError as error:
             _report(str(error))
@@ -973,6 +988,7 @@ def _process_input(
             settings.scope,
             settings.first,
             blank_lines=settings.blank_lines,
+            grouped=settings.grouped,
             line_width=settings.line_width,
             overrides=settings.overrides,
         )

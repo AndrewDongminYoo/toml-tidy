@@ -1056,6 +1056,52 @@ def test_blank_lines_normalizes_one_before_headers_and_none_elsewhere() -> None:
     )
 
 
+@pytest.mark.parametrize("blank_lines", [False, True])
+def test_grouped_keys_keep_their_heading_and_group_order(*, blank_lines: bool) -> None:
+    source = (
+        "[dependencies]\n# internal\nzeta = 1\nalpha = 2\n"
+        "\n# external\nyak = 3\nbee = 4\n"
+    )
+    expected = (
+        "[dependencies]\n# internal\nalpha = 2\nzeta = 1\n"
+        "\n# external\nbee = 4\nyak = 3\n"
+    )
+
+    result = sort_toml(source, grouped=True, blank_lines=blank_lines)
+
+    assert result == expected
+    assert tomllib.loads(result) == tomllib.loads(source)
+    assert sort_toml(result, grouped=True, blank_lines=blank_lines) == result
+
+
+def test_grouped_blank_line_normalization_keeps_comment_sides_and_crlf() -> None:
+    source = (
+        "[deps]\n# first\nz.q = 1\n# attached\na = 2\n# end of first\n"
+        "\n \n# second\ny = 3\nb = 4\n"
+    ).replace("\n", "\r\n")
+    expected = (
+        "[deps]\n# first\n# attached\na = 2\nz.q = 1\n# end of first\n"
+        "\n# second\nb = 4\ny = 3\n"
+    ).replace("\n", "\r\n")
+
+    result = sort_toml(source, blank_lines=True, grouped=True)
+
+    assert result == expected
+    assert tomllib.loads(result) == tomllib.loads(source)
+    assert sort_toml(result, blank_lines=True, grouped=True) == result
+
+
+def test_grouped_ignores_blank_lines_inside_values_and_keeps_table_ordering() -> None:
+    source = "[z]\nz = '''first\n\nsecond'''\na = 1\n\n[a]\nz = 3\na = 4\n"
+    expected = "[a]\na = 4\nz = 3\n[z]\na = 1\nz = '''first\n\nsecond'''\n\n"
+
+    result = sort_toml(source, grouped=True)
+
+    assert result == expected
+    assert tomllib.loads(result) == tomllib.loads(source)
+    assert sort_toml(result, grouped=True) == result
+
+
 def test_blank_lines_is_idempotent() -> None:
     result = sort_toml(_BLANK_LINE_SOURCE, blank_lines=True)
 
