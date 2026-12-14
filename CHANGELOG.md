@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `sort-arrays = true` in a key-path override sorts matching string or numeric arrays while retaining each value's comments.
 - `--grouped` (config: `grouped = true`) sorts keys within blank-line-separated groups and preserves their headings.
   With `--blank-lines`, one blank line remains between groups.
 

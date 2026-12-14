@@ -8,16 +8,31 @@ from datetime import datetime, time
 from enum import StrEnum
 from fnmatch import fnmatchcase
 from functools import partial
+from math import isnan
 from typing import Literal, NamedTuple, cast
 
 import tomlkit
 from tomlkit.container import Container
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import AoT, Array, Comment, InlineTable, Item, Key, Table, Whitespace
+from tomlkit.items import (
+    AoT,
+    Array,
+    Comment,
+    Float,
+    InlineTable,
+    Integer,
+    Item,
+    Key,
+    Null,
+    String,
+    Table,
+    Whitespace,
+)
 
 type BodyEntry = tuple[Key | None, Item]
 type SegmentKind = Literal["key", "table"]
 type SortKey = tuple[tuple[int, str | tuple[int, str]], ...]
+type ArrayScalar = String | Integer | Float
 
 _NATURAL_PARTS = re.compile(r"(\d+)")
 _VERSION_CHUNKS = re.compile(r"[0-9]+|_| |[^0-9_ ]+")
@@ -60,6 +75,23 @@ class Override(NamedTuple):
     sort: bool = True
 
 
+class ArrayOverride(NamedTuple):
+    """Whether to sort string or number arrays matching a key-path pattern."""
+
+    path: tuple[str, ...]
+    sort: bool = True
+
+
+class _ArrayElement(NamedTuple):
+    """An array value and the trivia that moves with it."""
+
+    value: ArrayScalar
+    leading: list[Item]
+    indent: Whitespace | None
+    comma: Whitespace | None
+    comment: Comment | None
+
+
 class _TableMerge:
     """Track whether split declarations need a compatibility comparison."""
 
@@ -78,6 +110,7 @@ def sort_toml(  # noqa: PLR0913
     grouped: bool = False,
     line_width: int | None = None,
     overrides: tuple[Override, ...] = (),
+    array_overrides: tuple[ArrayOverride, ...] = (),
 ) -> str:
     """Return source with direct keys sorted recursively.
 
@@ -97,10 +130,10 @@ def sort_toml(  # noqa: PLR0913
     blank-line-separated groups. ``blank_lines`` keeps one blank line before
     each table header and between groups when grouped sorting is enabled.
     ``line_width`` expands single-line arrays whose rendered line is wider
-    than the given column count; ``None`` leaves every array's layout alone.
-    ``overrides`` applies per-table ordering rules; when several match one
-    table, the last one wins as a whole and fields are never merged. No
-    override matches the document root, where ``first`` applies instead.
+    than the given column count. ``None`` disables line-width expansion.
+    ``overrides`` applies per-path ordering rules to tables and
+    ``array_overrides`` does the same for array values. The last match wins
+    as a whole. No override matches the document root, where ``first`` applies.
     """
     # A trailing lone "\r" is invalid TOML; appending "\n" would turn it into
     # a valid CRLF line instead of letting the parser reject it.
@@ -119,27 +152,29 @@ def sort_toml(  # noqa: PLR0913
     )
     merge = _TableMerge()
     sort_document(document, table_merge=merge)
-    result = tomlkit.dumps(document)
-    if not merge.changed:
-        return result
+    if merge.changed:
+        # Keep the prior output when it already met the round-trip contract.
+        # Ordinary documents do not need any extra parsing or sorting.
+        result = tomlkit.dumps(document)
+        try:
+            previous = tomlkit.parse(source)
+            legacy = _TableMerge(legacy=True)
+            sort_document(previous, table_merge=legacy)
+            previous_result = tomlkit.dumps(previous)
+            if previous_result != result and _same_source_data(
+                source, previous_result, result
+            ):
+                reparsed = tomlkit.parse(previous_result)
+                sort_document(reparsed, table_merge=legacy)
+                if tomlkit.dumps(reparsed) == previous_result:
+                    document = reparsed
+        except TOMLKitError:
+            pass  # The prior render can be invalid when a split declaration moves.
 
-    # Keep the prior output when it already met the round-trip contract.
-    # Ordinary documents do not need any extra parsing or sorting.
-    try:
-        previous = tomlkit.parse(source)
-        legacy = _TableMerge(legacy=True)
-        sort_document(previous, table_merge=legacy)
-        previous_result = tomlkit.dumps(previous)
-        if previous_result != result and _same_source_data(
-            source, previous_result, result
-        ):
-            reparsed = tomlkit.parse(previous_result)
-            sort_document(reparsed, table_merge=legacy)
-            if tomlkit.dumps(reparsed) == previous_result:
-                return previous_result
-    except TOMLKitError:
-        pass  # The prior render can be invalid when a split declaration moves.
-    return result
+    if scope is not Scope.TABLES and any(rule.sort for rule in array_overrides):
+        # This deliberate data reorder follows the table round-trip comparison.
+        _sort_configured_arrays(document, order, array_overrides)
+    return tomlkit.dumps(document)
 
 
 def _keep_last_array_elements(container: Container, seen: set[int]) -> bool:
@@ -278,6 +313,163 @@ def _normalize_inline_array_whitespace(container: Container) -> None:
                 continue
 
 
+def _sort_configured_arrays(
+    container: Container,
+    order: OrderMode,
+    overrides: tuple[ArrayOverride, ...],
+    path: tuple[str, ...] = (),
+) -> None:
+    """Sort matching named arrays through tables, including dotted wrappers."""
+    for key, item in container.body:
+        if key is None:
+            continue
+        child_path = (*path, key.key)
+        if isinstance(item, Array) and len(item) > 1:
+            rule = _match_override(overrides, child_path)
+            if rule is not None and rule.sort:
+                _sort_array_values(item, order)
+        _visit_array_descendants(item, order, overrides, child_path)
+
+
+def _visit_array_descendants(
+    item: Item,
+    order: OrderMode,
+    overrides: tuple[ArrayOverride, ...],
+    path: tuple[str, ...],
+) -> None:
+    """Reach named child arrays without adding path segments for array elements."""
+    match item:
+        case Table() | InlineTable():
+            _sort_configured_arrays(item.value, order, overrides, path)
+        case AoT():
+            for table in item.body:
+                _sort_configured_arrays(table.value, order, overrides, path)
+        case Array():
+            for value in cast("list[Item]", item):
+                _visit_array_descendants(value, order, overrides, path)
+        case _:
+            pass
+
+
+def _sort_array_values(array: Array, order: OrderMode) -> None:
+    """Sort homogeneous scalar values while carrying their associated comments."""
+    newline = _array_linesep(array)
+    layout = _array_elements(array, newline)
+    if layout is None:
+        return
+    elements, tail, trailing_comma = layout
+    if all(isinstance(element.value, String) for element in elements):
+        ordered = sorted(
+            elements, key=lambda element: _sort_key(str(element.value), order)
+        )
+    elif all(not isinstance(element.value, String) for element in elements):
+        ordered = sorted(elements, key=_number_array_key)
+    else:
+        return
+    if all(before is after for before, after in zip(elements, ordered, strict=True)):
+        return
+
+    items: list[Item] = []
+    last = len(ordered) - 1
+    for index, element in enumerate(ordered):
+        array[index] = element.value
+        items.extend(
+            _render_array_element(element, comma_needed=index < last or trailing_comma)
+        )
+    items.extend(tail)
+
+    # The indexed assignments update the backing list. Rebuild its render groups.
+    _replace_array_layout(array, _preserve_array_comment_lines(items, newline))
+
+
+def _render_array_element(element: _ArrayElement, *, comma_needed: bool) -> list[Item]:
+    """Carry value trivia while putting exactly one comma at each required position."""
+    items = list(element.leading)
+    if element.indent is not None:
+        # A comma on a line after a comment can be reported as indentation.
+        items.append(Whitespace(element.indent.as_string().replace(",", "")))
+    items.append(element.value)
+    if comma_needed:
+        items.append(element.comma or Whitespace(","))
+    if element.comment is not None:
+        items.append(element.comment)
+    if not comma_needed and element.comma is not None:
+        spacing = element.comma.as_string().replace(",", "")
+        if spacing:
+            items.append(Whitespace(spacing))
+    return items
+
+
+def _number_array_key(element: _ArrayElement) -> tuple[bool, int | float]:
+    """Place NaNs after all other numbers without changing their relative order."""
+    number = cast("int | float", element.value)
+    if isinstance(number, float) and isnan(number):
+        return True, 0
+    return False, number
+
+
+def _array_elements(
+    array: Array, newline: str
+) -> tuple[list[_ArrayElement], list[Item], bool] | None:
+    """Assign leading comments to the following value and retain footer trivia."""
+    elements: list[_ArrayElement] = []
+    trivia: list[Item] = []
+    trailing_comma = False
+    groups = array._value  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+    for group in groups:
+        value = group.value
+        if isinstance(value, String | Integer | Float):
+            leading = trivia
+            trivia = []
+            comma, comment = group.comma, group.comment
+            if comma is not None and comment is not None and "\n" in comma.as_string():
+                # A comment on a separate comma line leads the following value.
+                trivia = [Whitespace(comma.as_string().replace(",", "")), comment]
+                comma, comment = Whitespace(","), None
+            elements.append(_ArrayElement(value, leading, group.indent, comma, comment))
+            trailing_comma = comma is not None
+        elif value is None or isinstance(value, Null):
+            spacing = group.indent.as_string() if group.indent is not None else ""
+            trailing_comma |= "," in spacing or group.comma is not None
+            spacing = spacing.replace(",", "")
+            if group.comment is not None and "\n" not in spacing:
+                spacing = newline + spacing
+            if spacing:
+                trivia.append(Whitespace(spacing))
+            if group.comment is not None:
+                trivia.append(group.comment)
+        else:
+            return None
+    return elements, trivia, trailing_comma
+
+
+def _array_linesep(array: Array) -> str:
+    """Reuse a line ending from the array's layout when a comment needs one."""
+    items = array._iter_items()  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+    for item in items:
+        if isinstance(item, Whitespace) and "\n" in item.as_string():
+            return "\r\n" if "\r\n" in item.as_string() else "\n"
+    return _header_linesep(array, "\n")
+
+
+def _preserve_array_comment_lines(items: list[Item], newline: str) -> list[Item]:
+    """Keep a moved comment from consuming the next token or closing bracket."""
+    rebuilt: list[Item] = []
+    after_comment = False
+    for item in items:
+        if after_comment and not (
+            isinstance(item, Whitespace) and "\n" in item.as_string()
+        ):
+            rebuilt.append(Whitespace(newline))
+        rebuilt.append(item)
+        after_comment = isinstance(item, Comment) and not item.as_string().endswith(
+            "\n"
+        )
+    if after_comment:
+        rebuilt.append(Whitespace(newline))
+    return rebuilt
+
+
 def _normalize_inline_array_item(item: Item) -> None:
     """Normalize an array nested inside another array."""
     match item:
@@ -318,9 +510,14 @@ def _normalize_array_spacing(array: Array) -> None:
     if separator_pending:
         rebuilt.append(Whitespace(","))
     rebuilt.append(Whitespace(" "))
+    _replace_array_layout(array, rebuilt)
+
+
+def _replace_array_layout(array: Array, items: list[Item]) -> None:
+    """Update the grouped rendering items and their index map."""
     array._value = (  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
         array._group_values(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
-            rebuilt,
+            items,
         )
     )
     _ = array._reindex()  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
@@ -387,12 +584,7 @@ def _expand_array(array: Array) -> None:
             continue
         rebuilt.extend((Whitespace(f"{newline}{indent}    "), item, Whitespace(",")))
     rebuilt.append(Whitespace(f"{newline}{indent}"))
-    array._value = (  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
-        array._group_values(  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
-            rebuilt,
-        )
-    )
-    _ = array._reindex()  # pyright: ignore[reportPrivateUsage]  # noqa: SLF001
+    _replace_array_layout(array, rebuilt)
 
 
 def _expanded_length(array: Array) -> int:
@@ -644,9 +836,9 @@ def _sort_container(  # noqa: PLR0913
     container.body[:] = _restore_comment_attachment(container.body)
 
 
-def _match_override(
-    overrides: tuple[Override, ...], path: tuple[str, ...]
-) -> Override | None:
+def _match_override[Rule: Override | ArrayOverride](
+    overrides: tuple[Rule, ...], path: tuple[str, ...]
+) -> Rule | None:
     """Return the last override whose segment patterns match ``path``."""
     for override in reversed(overrides):
         if len(override.path) == len(path) and all(

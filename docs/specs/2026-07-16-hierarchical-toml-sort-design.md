@@ -56,16 +56,17 @@ For example, `[plugins."omo-kit"]` and `[plugins.omo]` compare as `omo-kit` and 
 
 `toml_tidy.sorter.sort_toml` leaves argument-domain validation to its caller for every parameter:
 
-| Parameter     | Caller-supplied domain                                          |
-| ------------- | --------------------------------------------------------------- |
-| `source`      | A `str` containing TOML source; parser errors propagate.        |
-| `order`       | `OrderMode.NATURAL`, `OrderMode.ALPHA`, or `OrderMode.VERSION`. |
-| `scope`       | `Scope.ALL`, `Scope.TABLES`, or `Scope.KEYS`.                   |
-| `first`       | A tuple of strings naming top-level entries to pin.             |
-| `blank_lines` | A `bool`.                                                       |
-| `grouped`     | A `bool`.                                                       |
-| `line_width`  | `None` or a positive integer, excluding `bool`.                 |
-| `overrides`   | A tuple of `Override` values; the last match for a table wins.  |
+| Parameter         | Caller-supplied domain                                                            |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `source`          | A `str` containing TOML source; parser errors propagate.                          |
+| `order`           | `OrderMode.NATURAL`, `OrderMode.ALPHA`, or `OrderMode.VERSION`.                   |
+| `scope`           | `Scope.ALL`, `Scope.TABLES`, or `Scope.KEYS`.                                     |
+| `first`           | A tuple of strings naming top-level entries to pin.                               |
+| `blank_lines`     | A `bool`.                                                                         |
+| `grouped`         | A `bool`.                                                                         |
+| `line_width`      | `None` or a positive integer, excluding `bool`.                                   |
+| `overrides`       | A tuple of `Override` values; the last match for a table wins.                    |
+| `array_overrides` | A tuple of `ArrayOverride` values with a path pattern and a Boolean sort setting. |
 
 The function performs no runtime argument validation and guarantees no particular behavior or exception for values outside these domains.
 Type annotations and static checking help typed callers, but `int | None` cannot enforce positivity or exclude Python's `bool` subclass of `int`.
@@ -87,11 +88,13 @@ Supported keys are `order`, `scope`, `first`, `blank-lines`, `grouped`, `line-wi
 
 When a segment kind is excluded by `scope`, `first` cannot move entries of that kind because the segment is not reordered at all.
 
-`overrides` is an array of tables with the keys `path` (required string), `first` and `last` (lists of strings), and `sort` (boolean, default true).
+`overrides` is an array of tables with the keys `path` (required string), `first` and `last` (lists of strings), `sort` (boolean, default true), and `sort-arrays` (boolean, default false).
 `path` is a dotted key whose quoted segments decode as TOML strings; each segment is an `fnmatch` pattern matched with `fnmatchcase` against the parsed logical key path of a table, so `*` never crosses a segment and `**` is rejected.
 In a bare segment a closed `[...]` class is one token, so a `.` inside it does not split the path.
 Each element of an array of tables matches the array's own path, and no override matches the document root.
 When several overrides match one table, the last matching entry wins as a whole and its fields are never merged with another entry.
+The same matching and precedence apply to array paths when the last matching override enables `sort-arrays`.
+Array ordering runs after the table round-trip comparison so an intentional change to value order cannot affect the split-table compatibility decision.
 In a matched table, `first` and `last` pin entries by the leading segment of their key path before and after the sorted rest, in both key and table segments, and never apply in child tables.
 A name in both `first` and `last` is pinned first.
 `sort = false` replaces the sort key of the matched table's unpinned entries with the position where their leading key segment first appears in the parsed body; `first` and `last` still apply, and child tables still sort under their own rules.

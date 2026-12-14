@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 import typer
 from tomlkit.exceptions import TOMLKitError
 
-from toml_tidy.sorter import OrderMode, Override, Scope, sort_toml
+from toml_tidy.sorter import ArrayOverride, OrderMode, Override, Scope, sort_toml
 
 app = typer.Typer(help="Sort TOML keys while preserving table hierarchy.")
 _MUTUALLY_EXCLUSIVE_OPTIONS: Final = "--in-place and --check cannot be used together"
@@ -47,7 +47,7 @@ _UNPRINTABLE: Final = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]"
 _CONFIG_KEYS: Final = frozenset(
     {"blank-lines", "first", "grouped", "line-width", "order", "overrides", "scope"}
 )
-_OVERRIDE_KEYS: Final = frozenset({"first", "last", "path", "sort"})
+_OVERRIDE_KEYS: Final = frozenset({"first", "last", "path", "sort", "sort-arrays"})
 # One segment of an override path: a basic or literal TOML string, or a bare
 # key widened by the glob characters fnmatch reads. A closed bracket class is
 # one token, so a "." inside it never splits the segment; a lone "[" is kept
@@ -135,6 +135,7 @@ class _Settings(NamedTuple):
     grouped: bool
     line_width: int | None
     overrides: tuple[Override, ...]
+    array_overrides: tuple[ArrayOverride, ...]
 
 
 def _as_table(value: object) -> dict[str, object]:
@@ -362,9 +363,18 @@ def _resolve_settings(
     if line_width is None:
         line_width = _parse_line_width(section.get("line-width"), config)
     first = _parse_first(section.get("first", []), config)
-    overrides = _parse_overrides(section.get("overrides", []), config)
+    overrides, array_overrides = _parse_overrides(section.get("overrides", []), config)
 
-    return _Settings(order, scope, first, blank_lines, grouped, line_width, overrides)
+    return _Settings(
+        order,
+        scope,
+        first,
+        blank_lines,
+        grouped,
+        line_width,
+        overrides,
+        array_overrides,
+    )
 
 
 def _parse_enum[E: StrEnum](
@@ -411,17 +421,24 @@ def _parse_first(
     raise _ConfigError(message)
 
 
-def _parse_overrides(value: object, config: Path | None) -> tuple[Override, ...]:
+def _parse_overrides(
+    value: object, config: Path | None
+) -> tuple[tuple[Override, ...], tuple[ArrayOverride, ...]]:
     if not isinstance(value, list):
         message = f"{config}: overrides must be an array of tables, got {value!r}"
         raise _ConfigError(message)
-    return tuple(
-        _parse_override(entry, config, f"overrides[{index}]")
-        for index, entry in enumerate(cast("list[object]", value))
-    )
+    table_rules: list[Override] = []
+    array_rules: list[ArrayOverride] = []
+    for index, entry in enumerate(cast("list[object]", value)):
+        table_rule, array_rule = _parse_override(entry, config, f"overrides[{index}]")
+        table_rules.append(table_rule)
+        array_rules.append(array_rule)
+    return tuple(table_rules), tuple(array_rules)
 
 
-def _parse_override(value: object, config: Path | None, where: str) -> Override:
+def _parse_override(
+    value: object, config: Path | None, where: str
+) -> tuple[Override, ArrayOverride]:
     """Validate one ``[[overrides]]`` entry; every field error is fatal."""
     if not isinstance(value, dict):
         message = f"{config}: {where} must be a table, got {value!r}"
@@ -438,11 +455,11 @@ def _parse_override(value: object, config: Path | None, where: str) -> Override:
     path = _parse_key_pattern(entry["path"], config, where)
     first = _parse_first(entry.get("first", []), config, f"{where}.first")
     last = _parse_first(entry.get("last", []), config, f"{where}.last")
-    sort = entry.get("sort", True)
-    if not isinstance(sort, bool):
-        message = f"{config}: {where}.sort must be a boolean, got {sort!r}"
-        raise _ConfigError(message)
-    return Override(path, first, last, sort)
+    sort = _parse_bool(entry.get("sort", True), f"{where}.sort", config)
+    sort_arrays = _parse_bool(
+        entry.get("sort-arrays", False), f"{where}.sort-arrays", config
+    )
+    return Override(path, first, last, sort), ArrayOverride(path, sort_arrays)
 
 
 def _parse_key_pattern(
@@ -991,6 +1008,7 @@ def _process_input(
             grouped=settings.grouped,
             line_width=settings.line_width,
             overrides=settings.overrides,
+            array_overrides=settings.array_overrides,
         )
     except (TOMLKitError, UnicodeDecodeError, OSError, RecursionError) as error:
         if held is not None:
