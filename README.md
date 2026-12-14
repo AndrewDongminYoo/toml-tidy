@@ -156,7 +156,7 @@ Discovery follows [Ruff's rules](https://docs.astral.sh/ruff/configuration/#conf
 ```yaml
 repos:
   - repo: https://github.com/AndrewDongminYoo/toml-tidy
-    rev: v0.7.0 # pin the latest release; the hook ships from v0.2.0 onward
+    rev: v0.8.0 # pin the latest release; the hook ships from v0.2.0 onward
     hooks:
       - id: toml-tidy
 ```
