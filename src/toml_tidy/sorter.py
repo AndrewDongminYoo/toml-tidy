@@ -1,12 +1,17 @@
 """Sort TOML key entries while retaining parsed formatting items."""
 
 import re
+import struct
+import tomllib
+from datetime import datetime, time
 from enum import StrEnum
 from fnmatch import fnmatchcase
+from functools import partial
 from typing import Literal, NamedTuple, cast
 
 import tomlkit
 from tomlkit.container import Container
+from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import AoT, Array, Comment, InlineTable, Item, Key, Table, Whitespace
 
 type BodyEntry = tuple[Key | None, Item]
@@ -54,6 +59,14 @@ class Override(NamedTuple):
     sort: bool = True
 
 
+class _TableMerge:
+    """Track whether split declarations need a compatibility comparison."""
+
+    def __init__(self, *, legacy: bool = False) -> None:
+        self.legacy: bool = legacy
+        self.changed: bool = False
+
+
 def sort_toml(  # noqa: PLR0913
     source: str,
     order: OrderMode = OrderMode.NATURAL,
@@ -91,16 +104,79 @@ def sort_toml(  # noqa: PLR0913
     if source and not source.endswith(("\n", "\r")):
         source += "\n"
     document = tomlkit.parse(source)
-    _sort_document(
-        document,
-        order,
-        scope,
-        first,
+    sort_document = partial(
+        _sort_document,
+        order=order,
+        scope=scope,
+        first=first,
         blank_lines=blank_lines,
         line_width=line_width,
         overrides=overrides,
     )
-    return tomlkit.dumps(document)
+    merge = _TableMerge()
+    sort_document(document, table_merge=merge)
+    result = tomlkit.dumps(document)
+    if not merge.changed:
+        return result
+
+    # Keep the prior output when it already met the round-trip contract.
+    # Ordinary documents do not need any extra parsing or sorting.
+    try:
+        previous = tomlkit.parse(source)
+        legacy = _TableMerge(legacy=True)
+        sort_document(previous, table_merge=legacy)
+        previous_result = tomlkit.dumps(previous)
+        if previous_result != result and _same_source_data(
+            source, previous_result, result
+        ):
+            reparsed = tomlkit.parse(previous_result)
+            sort_document(reparsed, table_merge=legacy)
+            if tomlkit.dumps(reparsed) == previous_result:
+                return previous_result
+    except TOMLKitError:
+        pass  # The prior render can be invalid when a split declaration moves.
+    return result
+
+
+def _same_source_data(before: str, after: str, corrected: str) -> bool:
+    """Compare the data of two renders independently of their table layout."""
+    try:
+        original = tomllib.loads(before)
+    except tomllib.TOMLDecodeError:
+        # Use the formatter's parser for newer syntax. A split source's
+        # proxy can fail to unwrap even though both rendered forms are valid.
+        try:
+            original = tomlkit.parse(before).unwrap()
+        except TOMLKitError:
+            original = tomlkit.parse(corrected).unwrap()
+        return _same_data(original, tomlkit.parse(after).unwrap())
+    try:
+        return _same_data(original, tomllib.loads(after))
+    except tomllib.TOMLDecodeError:
+        return False
+
+
+def _same_data(before: object, after: object) -> bool:
+    """Compare TOML data, including ordered arrays, types, and special floats."""
+    if type(before) is not type(after):
+        return False
+    if isinstance(before, dict) and isinstance(after, dict):
+        old = cast("dict[str, object]", before)
+        new = cast("dict[str, object]", after)
+        return old.keys() == new.keys() and all(
+            _same_data(value, new[key]) for key, value in old.items()
+        )
+    if isinstance(before, list) and isinstance(after, list):
+        old_items = cast("list[object]", before)
+        new_items = cast("list[object]", after)
+        return len(old_items) == len(new_items) and all(
+            _same_data(a, b) for a, b in zip(old_items, new_items, strict=True)
+        )
+    if isinstance(before, float) and isinstance(after, float):
+        return struct.pack(">d", before) == struct.pack(">d", after)
+    if isinstance(before, datetime | time) and isinstance(after, datetime | time):
+        return before.isoformat() == after.isoformat()
+    return before == after
 
 
 def _sort_document(  # noqa: PLR0913
@@ -112,6 +188,7 @@ def _sort_document(  # noqa: PLR0913
     blank_lines: bool = False,
     line_width: int | None = None,
     overrides: tuple[Override, ...] = (),
+    table_merge: _TableMerge | None = None,
 ) -> None:
     """Sort a container's tree, then restore key-to-index map consistency.
 
@@ -129,7 +206,13 @@ def _sort_document(  # noqa: PLR0913
     is the width the normalized array actually renders at.
     """
     _sort_container(
-        container, order, scope, Override((), first), overrides=overrides, path=()
+        container,
+        order,
+        scope,
+        Override((), first),
+        overrides=overrides,
+        path=(),
+        table_merge=table_merge or _TableMerge(),
     )
     _normalize_inline_array_whitespace(container)
     if line_width is not None:
@@ -470,13 +553,14 @@ def _sort_container(  # noqa: PLR0913
     *,
     overrides: tuple[Override, ...],
     path: tuple[str, ...],
+    table_merge: _TableMerge,
 ) -> None:
     """Sort direct key segments and then visit descendant table containers.
 
     ``rules`` orders this container's own body; each child table at
     ``(*path, key)`` gets the last override matching that path, or none.
     """
-    container.body[:] = _sort_segments(container.body, order, scope, rules)
+    container.body[:] = _sort_segments(container.body, order, scope, rules, table_merge)
 
     for key, item in container.body:
         if key is None or not isinstance(item, Table | AoT):
@@ -492,6 +576,7 @@ def _sort_container(  # noqa: PLR0913
                 child_rules,
                 overrides=overrides,
                 path=child_path,
+                table_merge=table_merge,
             )
 
     container.body[:] = _restore_comment_attachment(container.body)
@@ -540,6 +625,7 @@ def _sort_segments(
     order: OrderMode,
     scope: Scope,
     rules: Override,
+    table_merge: _TableMerge,
 ) -> list[BodyEntry]:
     """Sort direct keys and sibling tables without crossing their boundaries."""
     sorted_entries: list[BodyEntry] = []
@@ -550,7 +636,7 @@ def _sort_segments(
         skip = (kind == "key" and scope is Scope.TABLES) or (
             kind == "table" and scope is Scope.KEYS
         )
-        return segment if skip else _sort_segment(segment, order, rules)
+        return segment if skip else _sort_segment(segment, order, rules, table_merge)
 
     for entry in entries:
         key, item = entry
@@ -585,14 +671,14 @@ def _sort_segment(
     entries: list[BodyEntry],
     order: OrderMode,
     rules: Override,
+    table_merge: _TableMerge,
 ) -> list[BodyEntry]:
     """Move leading comments with keys while keeping whitespace after prior keys.
 
     ``rules.first`` names rank ahead of unpinned entries and ``rules.last``
     names behind them. With ``rules.sort`` false, entries order by where
     their leading key segment first appears in ``entries``, after the
-    parent's merge appended any piece declared above this table's own
-    header. Entries that share a leading segment are pieces of one child
+    parent's table merge. Entries that share a leading segment are pieces of one child
     table, so they stay adjacent and keep the order sorting gives them:
     tomlkit reparses separated or reordered pieces into a different shape.
     Merging and comment hoisting run as they do for a sorted body.
@@ -616,7 +702,7 @@ def _sort_segment(
             leading.extend(whitespace)
         groups.append((_key_path(key, item), [*comments, entry]))
 
-    groups = _merge_sibling_tables(groups)
+    groups = _merge_sibling_tables(groups, table_merge)
     unpinned = len(rules.first)
     pin_rank = {name: unpinned + 1 + rank for rank, name in enumerate(rules.last)}
     pin_rank.update({name: rank for rank, name in enumerate(rules.first)})
@@ -641,6 +727,7 @@ def _sort_segment(
 
 def _merge_sibling_tables(
     groups: list[tuple[tuple[str, ...], list[BodyEntry]]],
+    table_merge: _TableMerge,
 ) -> list[tuple[tuple[str, ...], list[BodyEntry]]]:
     """Fold duplicate-key sibling table entries into a single body entry.
 
@@ -655,21 +742,46 @@ def _merge_sibling_tables(
 
     for path, entries in groups:
         key, item = entries[-1]
-        if key is None or key.is_dotted() or not isinstance(item, Table):
+        if key is None or key.is_dotted() or not isinstance(item, Table | AoT):
+            merged.append((path, entries))
+            continue
+
+        if table_merge.legacy and isinstance(item, AoT):
             merged.append((path, entries))
             continue
 
         index = indexes.get(key.key)
         if index is not None:
             _, dest_item = merged[index][1][-1]
-            if isinstance(dest_item, Table) and (
-                dest_item.is_super_table() or item.is_super_table()
+            if isinstance(dest_item, AoT) and _merge_array_of_tables_piece(
+                dest_item, item, entries[:-1], table_merge
+            ):
+                continue
+            if (
+                isinstance(dest_item, Table)
+                and isinstance(item, Table)
+                and (dest_item.is_super_table() or item.is_super_table())
             ):
                 if item.is_super_table():
-                    _splice_super_table(dest_item, item, entries[:-1])
+                    dest_entries = merged[index][1]
+                    if (
+                        not table_merge.legacy
+                        and dest_item.is_super_table()
+                        and len(dest_entries) > 1
+                    ):
+                        _attach_to_first_declaration(dest_item.value, dest_entries[:-1])
+                        del dest_entries[:-1]
+                        table_merge.changed = True
+                    _splice_super_table(dest_item, item, entries[:-1], table_merge)
                 else:
                     # The concrete table owns the header; fold the super in.
-                    _splice_super_table(item, dest_item, merged[index][1][:-1])
+                    _splice_super_table(
+                        item,
+                        dest_item,
+                        merged[index][1][:-1],
+                        table_merge,
+                        earlier=True,
+                    )
                     merged[index] = (path, entries)
                 surviving = merged[index][1]
                 merged[index] = (_key_path(key, surviving[-1][1]), surviving)
@@ -680,7 +792,31 @@ def _merge_sibling_tables(
     return merged
 
 
-def _splice_super_table(dest: Table, src: Table, comments: list[BodyEntry]) -> None:
+def _merge_array_of_tables_piece(
+    dest: AoT, src: Table | AoT, comments: list[BodyEntry], table_merge: _TableMerge
+) -> bool:
+    """Append elements or attach a later child to the preceding element."""
+    if isinstance(src, AoT):
+        if dest.body:
+            # Sink this trivia only after the previous element's child sort.
+            dest.body[-1].value.body.extend(comments)
+        dest.body.extend(src.body)
+    elif src.is_super_table() and dest.body:
+        _splice_super_table(dest.body[-1], src, comments, table_merge)
+    else:
+        return False
+    table_merge.changed = True
+    return True
+
+
+def _splice_super_table(
+    dest: Table,
+    src: Table,
+    comments: list[BodyEntry],
+    table_merge: _TableMerge,
+    *,
+    earlier: bool = False,
+) -> None:
     """Move src's body (with its hoisted leading comments) under dest.
 
     Descends the shared single-child super-table chain so the splice happens
@@ -688,6 +824,11 @@ def _splice_super_table(dest: Table, src: Table, comments: list[BodyEntry]) -> N
     directly above the concrete header it annotates. Duplicates created at a
     deeper level are folded when that container's segment is sorted.
     """
+    if earlier and not table_merge.legacy:
+        table_merge.changed = True
+        _prepend_declarations(dest.value, src.value, comments)
+        return
+
     while True:
         children = [entry for entry in src.value.body if entry[0] is not None]
         if len(children) != 1:
@@ -695,15 +836,84 @@ def _splice_super_table(dest: Table, src: Table, comments: list[BodyEntry]) -> N
         child_key, child_item = children[0]
         if not isinstance(child_item, Table) or not child_item.is_super_table():
             break
-        existing = None
-        for entry_key, entry_item in dest.value.body:
-            if entry_key == child_key and isinstance(entry_item, Table):
-                existing = entry_item
-                break
-        if existing is None or not existing.is_super_table():
+        existing = _splice_target(dest.value, child_key, table_merge)
+        if not isinstance(existing, Table) or not existing.is_super_table():
             break
         dest, src = existing, child_item
+    if comments and not table_merge.legacy:
+        _attach_to_first_declaration(src.value, comments)
+        table_merge.changed = True
+        comments = []
     dest.value.body.extend([*comments, *src.value.body])
+
+
+def _splice_target(
+    dest: Container, child_key: Key | None, table_merge: _TableMerge
+) -> Item | None:
+    """Find a splice target in source order, outside dotted key wrappers."""
+    previous = None
+    latest = None
+    latest_index = last_header = -1
+    for index, (key, child) in enumerate(dest.body):
+        if key is None:
+            continue
+        if not key.is_dotted() and isinstance(child, Table | AoT):
+            last_header = index
+            if key == child_key:
+                latest = child
+                latest_index = index
+        if previous is None and key == child_key and isinstance(child, Table):
+            previous = child
+    table_merge.changed |= previous is not latest
+    if table_merge.legacy:
+        return previous
+    if (
+        isinstance(latest, Table)
+        and latest.is_super_table()
+        and latest_index < last_header
+    ):
+        # Hold the next sibling's comment at this level before extending the tail.
+        run = _pop_trailing_comment_run(latest.value)
+        table_merge.changed |= bool(run)
+        dest.body[latest_index + 1 : latest_index + 1] = run
+    return latest
+
+
+def _prepend_declarations(
+    dest: Container, src: Container, comments: list[BodyEntry]
+) -> None:
+    """Keep declarations from an earlier piece ahead of later ones."""
+    body = dest.body
+    start = next(
+        (
+            index
+            for index, (key, item) in enumerate(body)
+            if key is not None and not key.is_dotted() and isinstance(item, Table | AoT)
+        ),
+        len(body),
+    )
+    if start < len(body):
+        # Leave the next header's comments with it.
+        trivia_start = start
+        while trivia_start and body[trivia_start - 1][0] is None:
+            trivia_start -= 1
+        spaces, _ = _split_before_first_comment(body[trivia_start:start])
+        start = trivia_start + len(spaces)
+    if comments:
+        _attach_to_first_declaration(src, comments)
+    body[start:start] = src.body
+
+
+def _attach_to_first_declaration(
+    container: Container, comments: list[BodyEntry]
+) -> None:
+    """Put comments next to the first header inside implicit table wrappers."""
+    while True:
+        first = next((item for key, item in container.body if key is not None), None)
+        if not isinstance(first, Table) or not first.is_super_table():
+            container.body[:0] = comments
+            return
+        container = first.value
 
 
 def _split_before_first_comment(
