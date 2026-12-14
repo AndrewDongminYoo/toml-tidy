@@ -867,6 +867,111 @@ def test_override_output_keeps_data_and_is_idempotent(
     assert again == result
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "[t.x.x]\n[t]\nz = 3\nx.q = 3\n",
+        "[[a.z]]\n[[a.z.y]]\n[b]\n[a.z.x]\n",
+        "[[x.y.z]]\n[x]\ny.k = 1\n",
+        "[y.a]\nv=0\n[x.a.b]\nv=1\n[x.b]\nv=2\n[[x.a.b.z]]\nv=3\n[[x.a.z]]\nv=4\n[y]\nv=5\n[[x.a.z]]\nv=6\n",
+        "[x.a]\nv=1\n[[x.z]]\nv=2\n[x]\nv=3\n[[x.z]]\nv=4\n[x.z.y]\nv=5\n",
+        "[[a.b.z]]\n[a]\n'b'.q = 1\n[['a'.b.'z']]\n",
+    ],
+    ids=[
+        "dotted-key",
+        "aot-child",
+        "dotted-aot-prefix",
+        "aot-element-order",
+        "aot-before-concrete-parent",
+        "split-aot-quoting",
+    ],
+)
+def test_split_table_sort_keeps_data_and_reaches_a_fixed_point(source: str) -> None:
+    expected = tomllib.loads(source)
+    try:
+        _ = tomlkit.parse(source)
+    except TOMLKitError:
+        pytest.skip("this tomlkit cannot parse the split-table source")
+
+    result = sort_toml(source)
+
+    assert tomllib.loads(result) == expected
+    assert sort_toml(result) == result
+
+
+@pytest.mark.parametrize("prefix", ["", "time=07:32\n"], ids=["toml-1.0", "toml-1.1"])
+def test_split_table_with_stable_output_preserves_existing_format(prefix: str) -> None:
+    source = (
+        prefix
+        + "[[a.z]]\nv0=0\n\n[b]\nv1=1\n\n# y\n[[a.z.y]]\nv2=2\n# x\n[a.z.x]\nv3=3\n"
+    )
+    expected = (
+        prefix
+        + "[[a.z]]\nv0=0\n\n# y\n# x\n[a.z.x]\nv3=3\n[[a.z.y]]\nv2=2\n[b]\nv1=1\n\n"
+    )
+    try:
+        _ = tomlkit.parse(source)
+    except TOMLKitError:
+        pytest.skip("this tomlkit cannot parse the split-table source")
+
+    result = sort_toml(source)
+
+    assert result == expected
+    assert sort_toml(result) == result
+
+
+@pytest.mark.parametrize(
+    ("source", "after_comment"),
+    [
+        (
+            "[[x.a.b.z]]\n[y.a]\n[[x.a.z]]\n# keep\n[x.b]\n[y]\n[[x.a.z]]\nv=6\n",
+            "[x.b]",
+        ),
+        ("# keep\n[[a.b.z]]\n[a]\nb.q = 1\n[a.b.d]\n", "[[a.b.z]]"),
+        (
+            "[[a.b]]\n[a.b.y]\n[d.a]\n[a.b.w]\n[d]\n# keep\n[[a.b]]\nv=6\n",
+            "[[a.b]]\nv=6",
+        ),
+        ("[a]\nb.q = 1\n[z]\n# keep\n[[a.b.z]]\n[a.b.d]\n", "[[a.b.z]]"),
+        (
+            "[a.c]\n# keep\n[[a.b.z]]\n[a]\nb.q = 1\n[[a.b.z]]\nv=4\n[a.b.d]\n",
+            "[[a.b.z]]",
+        ),
+    ],
+)
+def test_split_table_splice_keeps_the_next_header_comment(
+    source: str, after_comment: str
+) -> None:
+    try:
+        _ = tomlkit.parse(source)
+    except TOMLKitError:
+        pytest.skip("this tomlkit cannot parse the split-table source")
+
+    result = sort_toml(source)
+
+    assert tomllib.loads(result) == tomllib.loads(source)
+    assert f"# keep\n{after_comment}\n" in result
+    assert sort_toml(result) == result
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("2000-01-01T00:00:00Z", "2000-01-01T01:00:00+01:00"), ("-nan", "+nan")],
+)
+def test_split_table_keeps_element_order_for_values_that_compare_equal(
+    first: str, second: str
+) -> None:
+    source = (
+        "[y.a]\n[x.a.b]\n[x.b]\n[[x.a.b.z]]\n"
+        f"[[x.a.z]]\nv={first}\n[y]\n[[x.a.z]]\nv={second}\n"
+    )
+
+    result = sort_toml(source)
+
+    assert f"[[x.a.z]]\nv={first}\n[[x.a.z]]\nv={second}\n" in result
+    assert sort_toml(result) == result
+
+
 def test_superseded_unsorted_override_has_no_effect() -> None:
     source = "[t]\nb = 1\na = 2\n"
     superseded = (Override(("t",), sort=False), Override(("t",)))

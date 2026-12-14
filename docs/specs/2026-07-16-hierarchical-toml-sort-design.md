@@ -94,7 +94,9 @@ When several overrides match one table, the last matching entry wins as a whole 
 In a matched table, `first` and `last` pin entries by the leading segment of their key path before and after the sorted rest, in both key and table segments, and never apply in child tables.
 A name in both `first` and `last` is pinned first.
 `sort = false` replaces the sort key of the matched table's unpinned entries with the position where their leading key segment first appears in the parsed body; `first` and `last` still apply, and child tables still sort under their own rules.
-The parsed body is the one the parent's sibling-table merge leaves: a piece declared above the table's own header, such as `[x.z]` before `[x]`, is appended after that header's entries, so it counts as appearing after them.
+The parsed body is the one the parent's sibling-table merge leaves.
+A piece declared above the table's own header, such as `[x.z]` before `[x]`, keeps its prior placement when that placement preserves parsed data and produces a fixed point.
+When that placement would change array-of-tables element order, the earlier declarations precede the later ones in the merged body.
 Entries that share a leading segment are pieces of one child table, so they stay adjacent and keep the order sorting gives them, because tomlkit reads separated or reordered pieces back in a different layout.
 The segment still goes through `_sort_segment`, so sibling-table merging and comment hoisting run exactly as for a sorted table, and with no override the output is byte-identical to a run without this feature.
 Dotted keys sort by their full path in the key segment of the table that holds them, so only an override that matches that table orders them; a `path` naming only the dotted prefix has no effect on them.

@@ -257,6 +257,7 @@ For example, `[plugins.omo]` precedes `[plugins."omo-kit"]`, while the quoted sp
 Direct keys and sibling explicit table declarations are sorted recursively within their parent table.
 
 Array-of-tables declarations such as `[[items]]` sort by name among their sibling tables, while the element order inside each array of tables remains unchanged.
+When split declarations form one array of tables, its headers use the shared parsed key's spelling.
 
 Parent-child hierarchy remains unchanged.
 
