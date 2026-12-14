@@ -3,6 +3,7 @@
 import re
 import struct
 import tomllib
+from collections.abc import Iterable
 from datetime import datetime, time
 from enum import StrEnum
 from fnmatch import fnmatchcase
@@ -138,6 +139,32 @@ def sort_toml(  # noqa: PLR0913
     return result
 
 
+def _keep_last_array_elements(container: Container, seen: set[int]) -> bool:
+    """Undo early references to later elements inserted by tomlkit 0.15.0.
+
+    A validation pass can append the exact same Table object to an earlier
+    fragment while still leaving its own declaration in the parsed body.
+    Walk declarations backward to keep the original occurrence.
+    """
+    changed = False
+    for _, item in reversed(container.body):
+        if isinstance(item, Table):
+            changed |= _keep_last_array_elements(item.value, seen)
+        elif isinstance(item, AoT):
+            elements: list[Table] = []
+            for table in reversed(item.body):
+                if id(table) in seen:
+                    continue
+                seen.add(id(table))
+                changed |= _keep_last_array_elements(table.value, seen)
+                elements.append(table)
+            if len(elements) != len(item.body):
+                del item[:]
+                _extend_array_of_tables(item, reversed(elements))
+                changed = True
+    return changed
+
+
 def _same_source_data(before: str, after: str, corrected: str) -> bool:
     """Compare the data of two renders independently of their table layout."""
     try:
@@ -205,6 +232,9 @@ def _sort_document(  # noqa: PLR0913
     Array expansion runs after spacing normalization so the measured width
     is the width the normalized array actually renders at.
     """
+    merge = table_merge or _TableMerge()
+    if not merge.legacy:
+        merge.changed |= _keep_last_array_elements(container, set())
     _sort_container(
         container,
         order,
@@ -212,7 +242,7 @@ def _sort_document(  # noqa: PLR0913
         Override((), first),
         overrides=overrides,
         path=(),
-        table_merge=table_merge or _TableMerge(),
+        table_merge=merge,
     )
     _normalize_inline_array_whitespace(container)
     if line_width is not None:
@@ -800,13 +830,21 @@ def _merge_array_of_tables_piece(
         if dest.body:
             # Sink this trivia only after the previous element's child sort.
             dest.body[-1].value.body.extend(comments)
-        dest.body.extend(src.body)
+        _extend_array_of_tables(dest, src.body)
     elif src.is_super_table() and dest.body:
         _splice_super_table(dest.body[-1], src, comments, table_merge)
     else:
         return False
     table_merge.changed = True
     return True
+
+
+def _extend_array_of_tables(dest: AoT, tables: Iterable[Table]) -> None:
+    """Keep both tomlkit lists in sync without changing existing indentation."""
+    for table in tables:
+        indent = table.trivia.indent
+        dest.insert(len(dest), table)
+        table.trivia.indent = indent
 
 
 def _splice_super_table(
