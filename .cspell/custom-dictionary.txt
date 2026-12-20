@@ -27,6 +27,7 @@ sarif
 setgid
 setid
 setxattr
+shellcheck
 subtables
 surrogateescape
 testpaths

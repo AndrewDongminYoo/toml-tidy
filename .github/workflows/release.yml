@@ -36,15 +36,15 @@ jobs:
       # exactly the set that has been through a pull request.
       #
       # git rather than the API, because an API call that fails expands to an
-      # empty string and would wave the tag through; a git failure here leaves
-      # grep with no match and refuses.
+      # empty string and would wave the tag through; a git failure here ends
+      # the step with an error, which refuses the tag.
       - name: Refuse a tag that the default branch has never pointed at
         env:
           BASE: ${{ github.event.repository.default_branch }}
         run: |
           git fetch --quiet origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
-          if ! git rev-list --first-parent "refs/remotes/origin/${BASE}" \
-            | grep -qx "$GITHUB_SHA"; then
+          history=$(git rev-list --first-parent "refs/remotes/origin/${BASE}")
+          if ! grep -qx "$GITHUB_SHA" <<< "$history"; then
             echo "::error::$GITHUB_REF_NAME points at a commit $BASE has never" \
               "held; merge the release pull request and tag the merge commit"
             exit 1
@@ -96,6 +96,8 @@ jobs:
           expected=$(printf '%s\n' "$wheel" "$sdist" | sort)
           # uv build writes dist/.gitignore; upload-artifact leaves hidden
           # files out, so the publish job never sees it.
+          # Any name other than the two expected ones fails the comparison.
+          # shellcheck disable=SC2010
           actual=$(ls -A dist | grep -vx '.gitignore' | sort)
           if [ "$actual" != "$expected" ]; then
             echo "::error::dist/ must hold exactly the wheel and sdist for $version"
@@ -143,6 +145,8 @@ jobs:
         run: |
           test -n "$MANIFEST" || { echo "::error::the build job recorded no manifest"; exit 1; }
           expected=$(printf '%s\n' "$MANIFEST" | awk '{ print $2 }' | sort)
+          # Any name other than the recorded ones fails the comparison.
+          # shellcheck disable=SC2012
           actual=$(ls -A dist | sort)
           if [ "$actual" != "$expected" ]; then
             echo "::error::dist/ differs from the files the build job recorded"
