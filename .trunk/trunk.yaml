@@ -10,10 +10,10 @@ cli:
 plugins:
   sources:
     - id: quality-configs
-      ref: v0.16.0
+      ref: v0.17.0
       uri: https://github.com/AndrewDongminYoo/quality-configs
     - id: trunk
-      ref: v1.11.0-fork.6
+      ref: v1.12.0-fork.1
       uri: https://github.com/AndrewDongminYoo/trunk-plugins
 # Many linters and tools depend on runtimes - configure them here. (https://docs.trunk.io/runtimes)
 runtimes:
@@ -37,7 +37,7 @@ lint:
   disabled:
     - bandit
   enabled:
-    - actionlint@1.7.12
+    - actionlint@1.17.0
     - black@26.12.0
     - checkov@3.4.15
     - cspell@10.7.0
